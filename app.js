@@ -1,166 +1,512 @@
-const APP_VER='v16';
-// Fardriver Dash — READ-ONLY. Protocol per github.com/jackhumbert/fardriver-controllers
-// HARD WRITE LOCK: any write method on a BLE characteristic throws; this app never transmits.
-const WRITE_LOCK=Object.freeze(true);
-// READ_ALLOW: exact byte sequences permitted to be sent. EMPTY on purpose: no documented, side-effect-free
-// read-request exists (only the 0x13 login/status command, which also touches password/binding) — see README.
-const READ_ALLOW=Object.freeze([]);
-const allowed=b=>READ_ALLOW.some(a=>a.length===b.length&&a.every((x,i)=>x===b[i]));
-function lockChar(ch){for(const m of['writeValue','writeValueWithResponse','writeValueWithoutResponse'])try{const orig=ch[m]&&ch[m].bind(ch);Object.defineProperty(ch,m,{value:v=>{const b=Array.from(new Uint8Array(v.buffer||v));return allowed(b)&&orig?orig(v):Promise.reject(new Error('Blocked by write lock: '+b.length+' bytes'))},writable:false,configurable:false})}catch(e){}return ch}
-const ADDR=[0xE2,0xE8,0xEE,0xE4,0x06,0x0C,0x12,0xE2,0xE8,0xEE,0x18,0x1E,0x24,0x2A,0xE2,0xE8,0xEE,0x30,0x5D,0x63,0x69,0xE2,0xE8,0xEE,0x7C,0x82,0x88,0x8E,0xE2,0xE8,0xEE,0x94,0x9A,0xA0,0xA6,0xE2,0xE8,0xEE,0xAC,0xB2,0xB8,0xBE,0xE2,0xE8,0xEE,0xC4,0xCA,0xD0,0xE2,0xE8,0xEE,0xD6,0xDC,0xF4,0xFA];
-const FAULTS=[ // addr E2 byte 4 then byte 5, LSB first
+const APP_VER='v17';
+// Fardriver Dash. Keep-alive is only the hello frame. Every other write goes through FD.takeWrite.
+const $=id=>document.getElementById(id);
+const FAULTS=[
  'Motor hall sensor fault (check hall plug/wiring)','Throttle fault (check throttle wiring / stuck throttle)','Over-current protection restart','Phase current surge protection','Voltage protection (battery too high/low)','Alarm/anti-theft protection','Motor over-temperature','Controller over-temperature',
- 'Phase current overflow protection','Phase zero-point error (needs re-learn?)','Phase short protection','Line current zero-point error','MOSFET high-side fault','MOSFET low-side fault','MOE current protection',null /*brake*/];
-const MODELS={ND72450:{vmax:90,vmin:30,ph:450},ND961000:{vmax:120,vmin:40,ph:1000}};
+ 'Phase current overflow protection','Phase zero-point error (needs re-learn?)','Phase short protection','Line current zero-point error','MOSFET high-side fault','MOSFET low-side fault','MOE current protection',null];
 const PACK={48:{vmin:39,vmax:58.8},72:{vmin:60,vmax:84}};
-// 48V class: 13S/14S Li-ion 39–58.8V (accept 36–58.8). 72V class: 20S 60–84V (accept 62–88). Between/outside = ambiguous → ask.
 function detectPack(v){if(!Number.isFinite(v))return null;if(v>=36&&v<=58.8)return'48';if(v>=62&&v<=88)return'72';return null}
 let detected=null,asked=false;
-// All modes: full launch phase current + 200A battery + SMOOTH progressive throttle (ThrottleResponse=Line, gentle Max_Acc).
-// Modes differ only mid/top end. Names from fardriver.hpp; scaling of %/accel fields UNCONFIRMED.
-const PROFILES={Eco:{batA:200,launch:1,mid:0.6,top:0.5,speed:0.6,fw:'off'},Normal:{batA:200,launch:1,mid:0.8,top:0.75,speed:0.85,fw:'off'},Sport:{batA:200,launch:1,mid:1,top:1,speed:1,fw:'on (unconfirmed param)'}};
-const $=id=>document.getElementById(id);
 const S={v:null,a:null,raw:0,gear:null,fwd:0,rev:0,brake:0,ct:null,mt:null,soc:null,faults:[],pk:0};
-const cfg=()=>{const D={bms:200,bmschg:30,phmax:400,pp:16,gr:6.5,diff:3.909,wheel:2.55,rf:4};const g=k=>{const x=parseFloat($(k).value);return Number.isFinite(x)&&x>0&&x<1e5?x:(k in D&&['pp','gr','diff','wheel','rf'].includes(k)?D[k]:0)};const sel=$('pack').value;return{chg:g('bmschg'),model:$('model').value,packSel:sel,pack:sel==='auto'?(detected||'48'):sel,bms:g('bms'),ph:g('phmax'),pp:g('pp'),wheel:g('wheel'),gr:g('gr'),diff:g('diff'),rf:g('rf')}};
-['model','pack','bms','bmschg','phmax','pp','gr','diff','wheel','rf','svc','chr'].forEach(k=>{const s=localStorage['fd_'+k];if(s!=null)$(k).value=s;$(k).onchange=()=>{localStorage['fd_'+k]=$(k).value;renderProf();}});
-
-function crcOK(p){if(p.length!==16)return false;let c=0x7F3C;for(let i=0;i<14;i++){c^=p[i];for(let j=0;j<8;j++)c=c&1?(c>>1)^0xA001:c>>1;}return c===(p[14]|p[15]<<8);}
-function crcSet(p){let c=0x7F3C;for(let i=0;i<14;i++){c^=p[i];for(let j=0;j<8;j++)c=c&1?(c>>1)^0xA001:c>>1;}p[14]=c&255;p[15]=c>>8;return p;}
-const i16=(lo,hi)=>{const x=lo|hi<<8;return x&0x8000?x-0x10000:x};
+const CAP={};
+let capGen=0;
+const session={active:false,allow:null,expectHex:null};
+let writeChar=null,writeMethod=null,writeChain=Promise.resolve();
+let connected=false,bleBusy=false,helloIv=null,transportNote='';
+let busy=false,ramVerified=false,applied=null,lastBackup=null,armedKey=null,armedRestore=null,armedSave=false;
 const rawLog=[];
-function makeFeeder(onP){let buf=[];return bytes=>{for(const b of bytes)buf.push(b);if(buf.length>4096)buf=buf.slice(-64);while(buf.length>=16){const k=buf.indexOf(0xAA);if(k<0){buf=[];return}if(k>0)buf.splice(0,k);if(buf.length<16)return;const p=buf.slice(0,16);if(crcOK(p)){buf.splice(0,16);onP(p)}else buf.shift();}}}
-const feed=makeFeeder(p=>parse(p));
-const UNIQUE=[...new Set(ADDR)];const CAP={};
-function parse(p){const id=p[1]&0x3F;if(id>=ADDR.length)return;const d=p.slice(2);S.pk++;
- const a=ADDR[id];CAP[a]={id,hex:p.map(x=>x.toString(16).padStart(2,'0')).join(' '),data:d.slice(0,12),seen:(CAP[a]?.seen||0)+1,t:Date.now()};
- switch(ADDR[id]){
- case 0xE2:S.fwd=d[0]&1;S.rev=d[0]>>1&1;S.gear=((d[0]>>2)&3)+1;S.raw=i16(d[6],d[7]);
-  const bits=d[2]|d[3]<<8;S.brake=bits>>15&1;S.faults=FAULTS.filter((f,i)=>f&&(bits>>i&1));break;
- case 0xE8:S.v=(d[0]|d[1]<<8)/10;autoPack(S.v);S.a=i16(d[4],d[5])/4;break;
- case 0xD6:S.ct=i16(d[10],d[11]);break;
- case 0xF4:S.mt=i16(d[0],d[1]);S.soc=d[3];break;}
+const UUID={
+ FFF0:'0000fff0-0000-1000-8000-00805f9b34fb',
+ FFF1:'0000fff1-0000-1000-8000-00805f9b34fb',
+ FFF2:'0000fff2-0000-1000-8000-00805f9b34fb',
+ FFE0:'0000ffe0-0000-1000-8000-00805f9b34fb',
+ FFEC:'0000ffec-0000-1000-8000-00805f9b34fb',
+ FD00:'0000fd00-0000-1000-8000-00805f9b34fb'
+};
+
+function cfg(){
+ const D={bms:200,bmschg:30,phmax:400,pp:5,gr:6.5,diff:3.909,wheel:2.55,rf:4,igr:2.37};
+ const g=k=>{
+  const x=parseFloat($(k).value);
+  if(k==='bmschg'&&Number.isFinite(x)&&x>=0&&x<1e5)return x;
+  if(Number.isFinite(x)&&x>0&&x<1e5)return x;
+  return k in D?D[k]:0;
+ };
+ const sel=$('pack').value;
+ return{chg:g('bmschg'),model:$('model').value,packSel:sel,pack:sel==='auto'?(detected||'48'):sel,bms:g('bms'),ph:g('phmax'),pp:g('pp'),wheel:g('wheel'),gr:g('gr'),diff:g('diff'),rf:g('rf'),igr:g('igr'),series:$('series').value};
 }
+function mapCfg(c){return{model:c.model,series:c.series,polePairs:c.pp,bms:c.bms,bmschg:c.chg,phmax:c.ph}}
+['model','pack','bms','bmschg','phmax','pp','gr','diff','wheel','rf','igr','series','svc','chr'].forEach(k=>{
+ const s=localStorage['fd_'+k];if(s!=null&&$(k))$(k).value=s;
+ $(k).onchange=()=>{localStorage['fd_'+k]=$(k).value;disarm();renderMap()};
+});
+
+function trimLog(){if(rawLog.length>80)rawLog.splice(0,rawLog.length-80);const el=$('rawlog');if(el)el.textContent=rawLog.join('\n')}
+function log(line){const el=$('writelog');const lines=(el.textContent?el.textContent+'\n':'')+line;el.textContent=lines.split('\n').slice(-80).join('\n');el.scrollTop=el.scrollHeight}
+function mapErr(msg){const b=$('maperr');if(!msg){b.style.display='none';b.textContent='';return}b.style.display='block';b.textContent=msg}
+function disarm(){armedKey=null;armedRestore=null;armedSave=false;if($('applyhint'))$('applyhint').textContent=''}
+function sleep(ms){return new Promise(r=>setTimeout(r,ms))}
+function ticksOk(){return['ok_pp','ok_pack','ok_safe','ok_app'].every(id=>$(id).checked)}
+function faultNames(bits){const names=[];for(let i=0;i<15;i++)if(bits&(1<<i))names.push(FAULTS[i]||('bit '+i));return names}
+function faultText(bits){return'Faults in 0xE3: '+(faultNames(bits).join('; ')||'set')+'.'}
+function faultNow(){const c=CAP[0xE2];if(!c||!c.words||Date.now()-c.t>3000)return{fresh:false,bits:0};return{fresh:true,bits:c.words[1]&FD.FAULT_MASK}}
+function readStable(addr){const b=FD.blockOf(addr);const c=CAP[b];if(!FD.captureOk(c))return null;return c.words[addr-b]}
+function latestWord(addr){const b=FD.blockOf(addr);const c=b==null?null:CAP[b];if(!c||!c.words)return null;return c.words[addr-b]}
+function targetsMatch(){if(!applied)return false;return FD.BASE_ADDRS.every(a=>latestWord(a)===applied[a])}
+function applyLabels(){
+ $('btApply').textContent=armedKey?'Write base map to RAM':'Apply base map';
+ $('btRestore').textContent=armedRestore?'Write restore to RAM':'Restore backup';
+ $('btSave').textContent=armedSave?'Confirm save to flash':'Save to flash';
+}
+function updateButtons(){
+ $('btApply').disabled=busy;
+ $('btRestore').disabled=busy||!lastBackup;
+ $('btSave').disabled=busy||!(ramVerified&&targetsMatch());
+ applyLabels();
+}
+
+function crcOK(p){if(p.length!==16||p[0]!==0xAA)return false;return FD.crc16(p,14)===(p[14]|p[15]<<8)}
+const i16=(lo,hi)=>{const x=lo|hi<<8;return x&0x8000?x-0x10000:x};
+function makeFeeder(onP){let buf=[];return bytes=>{for(const b of bytes)buf.push(b);if(buf.length>4096)buf=buf.slice(-64);while(buf.length>=16){const k=buf.indexOf(0xAA);if(k<0){buf=[];return}if(k>0)buf.splice(0,k);if(buf.length<16)return;const p=buf.slice(0,16);if(crcOK(p)){buf.splice(0,16);onP(p)}else buf.shift()}}}
+function remember(addr,id,frame,data){
+ const words=FD.wordsFromPayload(data);
+ const prev=CAP[addr];
+ CAP[addr]=FD.nextCapture(prev,words,{id:id,hex:FD.toHex(frame),gen:(prev&&prev.gen||0)+1});
+ capGen++;
+}
+function parse(p){
+ const id=p[1]&0x7F;if(id>=FD.ADDR.length)return;
+ const addr=FD.ADDR[id];const d=p.slice(2);S.pk++;
+ remember(addr,id,p,d.slice(0,12));
+ if(addr===0xE2){S.fwd=d[0]&1;S.rev=d[0]>>1&1;S.gear=((d[0]>>2)&3)+1;S.raw=i16(d[6],d[7]);
+  const bits=d[2]|d[3]<<8;S.brake=bits>>15&1;S.faults=FAULTS.filter((f,i)=>f&&(bits>>i&1));}
+ else if(addr===0xE8){S.v=(d[0]|d[1]<<8)/10;autoPack(S.v);S.a=i16(d[4],d[5])/4}
+ else if(addr===0xD6)S.ct=i16(d[10],d[11]);
+ else if(addr===0xF4){S.mt=i16(d[0],d[1]);S.soc=d[3]}
+}
+const feed=makeFeeder(p=>parse(p));
 function autoPack(v){if($('pack').value!=='auto'||detected)return;const r=detectPack(v);if(r){detected=r;return}
- if(!asked&&v>5){asked=true;setTimeout(()=>{const a=prompt(`Pack voltage ${v.toFixed(1)}V is ambiguous. Enter 48 or 72 (Cancel = keep asking via Setup):`);if(a==='48'||a==='72'){detected=a}},0)}}
-function render(){const pc=cfg();$('packlbl').textContent=pc.packSel==='auto'?(detected?`Pack: ${detected}V (auto)`:'Pack: detecting…'):`Pack: ${pc.packSel}V (manual)`;const c=cfg();const rpm=Math.max(0,S.raw)*c.rf/c.pp;const kmh=rpm/(c.gr*c.diff)*c.wheel*60/1000;
+ if(!asked&&v>5){asked=true;setTimeout(()=>{const a=prompt('Pack voltage '+v.toFixed(1)+'V is ambiguous. Enter 48 or 72 (Cancel = keep asking via Setup):');if(a==='48'||a==='72')detected=a},0)}}
+function render(){
+ const c=cfg();
+ $('packlbl').textContent=c.packSel==='auto'?(detected?'Pack: '+detected+'V (auto)':'Pack: detecting…'):'Pack: '+c.packSel+'V (manual)';
+ const rpm=FD.motorRpm(S.raw,c.pp,c.rf);const kmh=FD.speedKmh(S.raw,c);
  $('speed').textContent=kmh.toFixed(0);$('rpm').textContent=rpm.toFixed(0);$('gear').textContent=S.gear??'-';$('dir').textContent=S.rev?'· REV':'';
  const f=(x,n,u)=>x==null?'--<small> '+u+'</small>':x.toFixed(n)+'<small> '+u+'</small>';
  $('volt').innerHTML=f(S.v,1,'V');$('amp').innerHTML=f(S.a,1,'A');$('kw').innerHTML=f(S.v!=null&&S.a!=null?S.v*S.a/1000:null,2,'kW');
  $('ctemp').innerHTML=f(S.ct,0,'°C');$('mtemp').innerHTML=f(S.mt,0,'°C');$('soc').textContent=S.soc!=null?'SOC '+S.soc+'%':'';
  $('regen').textContent=(S.a<0?'♻ Regen ':'')+(S.brake?'🛑 Brake':'')||'—';
- const pv=PACK[c.pack];const warn=[...S.faults];if(S.v!=null&&(S.v<pv.vmin||S.v>pv.vmax))warn.push(`Voltage ${S.v.toFixed(1)}V outside ${c.pack}V pack range ${pv.vmin}–${pv.vmax}V`);
- if(S.a!=null&&S.a>c.bms)warn.push(`Battery current above your BMS limit (${c.bms}A)`);
- $('errbox').className='err'+(warn.length?' on':'');$('errtitle').textContent=warn.length?'⚠ '+warn.length+' warning(s)':'✅ No faults';$('errlist').innerHTML=warn.map(w=>'• '+w).join('<br>');
- $('pkt').textContent='Valid packets: '+S.pk;}
+ const pv=PACK[c.pack]||PACK[72];const warn=[...S.faults];
+ if(S.v!=null&&pv&&(S.v<pv.vmin||S.v>pv.vmax))warn.push('Voltage '+S.v.toFixed(1)+'V outside '+c.pack+'V pack range '+pv.vmin+'–'+pv.vmax+'V');
+ if(S.a!=null&&S.a>c.bms)warn.push('Battery current above your BMS limit ('+c.bms+'A)');
+ $('errbox').className='err'+(warn.length?' on':'');$('errtitle').textContent=warn.length?'⚠ '+warn.length+' warning(s)':'✅ No faults';
+ $('errlist').innerHTML=warn.map(w=>'• '+w).join('<br>');
+ $('pkt').textContent='Valid packets: '+S.pk;
+}
 setInterval(render,200);
 
-// Simulator: builds genuine CRC'd 16-byte frames and feeds them through the real parser
 let demo=null,t=0;
-function frame(addr,d){const id=ADDR.indexOf(addr);const p=new Array(16).fill(0);p[0]=0xAA;p[1]=id;d.forEach((x,i)=>p[2+i]=x&255);return crcSet(p);}
-function demoTick(){t+=0.1;const c=cfg();const pv=PACK[c.pack];const thr=(Math.sin(t/3)+1)/2;const amps=Math.round((thr*c.bms*0.9-(thr<0.15?15:0))*4);
+function frame(addr,d){const id=FD.ADDR.indexOf(addr);const p=new Array(16).fill(0);p[0]=0xAA;p[1]=id;d.forEach((x,i)=>p[2+i]=x&255);const c=FD.crc16(p,14);p[14]=c&255;p[15]=c>>8;return p}
+function demoTick(){t+=0.1;const c=cfg();const pv=PACK[c.pack]||PACK[72];const thr=(Math.sin(t/3)+1)/2;const amps=Math.round((thr*c.bms*0.9-(thr<0.15?15:0))*4);
  const v=Math.round(((pv.vmax+pv.vmin)/2+0.5-thr*2)*10);const raw=Math.round(thr*20000);
- const fault=(Math.floor(t)%30>26)?0x40:0;// motor-temp warning every 30s
+ const fault=(Math.floor(t)%30>26)?0x40:0;
  feed(frame(0xE2,[0x01|(2<<2),0,fault,0,0,0,raw,raw>>8]));
  feed(frame(0xE8,[v,v>>8,0,0,amps,amps>>8]));
  feed(frame(0xD6,[0,0,0,0,0,0,0,0,0,0,38+Math.round(thr*10),0]));
  feed(frame(0xF4,[55+Math.round(thr*20),0,0,72]));}
-$('btDemo').onclick=()=>{if(demo){clearInterval(demo);demo=null;$('status').textContent='Disconnected';$('status').className='badge';$('btDemo').textContent='Demo mode';return}
- demo=setInterval(demoTick,100);$('status').textContent='DEMO';$('status').className='badge demo';$('btDemo').textContent='Stop demo';};
+$('btDemo').onclick=()=>{if(demo){clearInterval(demo);demo=null;$('status').textContent=connected?($('status').dataset.name||'Connected'):'Disconnected';$('status').className=connected?'badge ok':'badge';$('btDemo').textContent='Demo mode';return}
+ demo=setInterval(demoTick,100);if(!connected){$('status').textContent='DEMO';$('status').className='badge demo'}$('btDemo').textContent='Stop demo'};
 
-// BLE (read-only: subscribe to notifications, never write)
-let bleBusy=false;
 const CB={0:'unknown CoreBluetooth error',1:'invalid parameters',2:'operation cancelled / no device selected (or invalid handle)',3:'device not connected',5:'operation cancelled',6:'connection timed out',7:'device disconnected',8:'UUID not allowed',10:'connection failed',11:'connection limit reached (dongle busy?)',13:'operation not supported',14:'pairing removed',15:'encryption timed out'};
 function bleErr(e){const raw={type:typeof e,name:e&&e.name,message:e&&e.message,code:e&&e.code,str:String(e)};try{raw.json=JSON.stringify(e)}catch(_){}
- rawLog.push('ERROR '+JSON.stringify(raw));if(rawLog.length>40)rawLog.shift();try{$('rawlog').textContent=rawLog.join('\n')}catch(_){}
+ rawLog.push('ERROR '+JSON.stringify(raw));trimLog();
  let m=typeof e==='string'?e:(e&&e.message)||String(e);const n=e&&e.name;let hint='';
  const num=typeof e==='number'?e:/^\s*-?\d+\s*$/.test(m)?+m:(e&&typeof e.code==='number'&&!n?e.code:null);
- if(num!==null){m=`code ${num} — ${CB[num]||'unknown'}`;
-  hint=num===2||num===5?'Usually means the device picker closed with no device chosen — e.g. the controller was off or the dongle was busy. Power the bike on, close nRF Connect and the Fardriver app (the dongle allows ONE connection), wait 10 s, then tap Connect and pick "Controller Wired-…". Also check iOS Settings → Bluefy → Bluetooth is allowed.'
-   :num===6||num===7||num===10?'Connection dropped — move closer, power-cycle the bike, retry.':num===11?'Dongle busy — disconnect other apps/phones.':'Check Bluetooth is on and Bluefy has Bluetooth permission (iOS Settings → Bluefy).';}
- else if(n==='NotFoundError'||/cancel|chooser/i.test(m))hint='No device chosen. Make sure the bike is powered on, the official Fardriver app and nRF Connect are fully closed/disconnected (the dongle allows ONE connection), then try again. Try Setup → turn OFF "Filter to Fardriver only".';
- else if(/off|unavailable|disabled|adapter/i.test(m))hint='Turn on Bluetooth and allow Bluefy to use Bluetooth (iOS Settings → Bluefy).';
- else if(/unauthori|permission|denied/i.test(m))hint='Allow Bluetooth for Bluefy: iOS Settings → Privacy & Security → Bluetooth → Bluefy.';
- else if(n==='SecurityError')hint='Page must be opened over HTTPS in Bluefy.';
+ if(num!==null){m='code '+num+' — '+(CB[num]||'unknown');
+  hint=num===2||num===5?'Usually means the device picker closed with no device chosen. Power the bike on, close the official app (one connection), wait 10 s, then tap Connect.'
+   :num===6||num===7||num===10?'Connection dropped — move closer, power-cycle the bike, retry.':num===11?'Dongle busy — disconnect other apps/phones.':'Check Bluetooth is on and the browser may use it.';}
+ else if(n==='NotFoundError'||/cancel|chooser/i.test(m))hint='No device chosen. Power the bike on and close the official Fardriver app, then try again.';
+ else if(/off|unavailable|disabled|adapter/i.test(m))hint='Turn Bluetooth on and allow this browser to use it.';
+ else if(/unauthori|permission|denied/i.test(m))hint='Allow Bluetooth for this browser.';
+ else if(n==='SecurityError')hint='Open this page over HTTPS.';
  else if(n==='NetworkError')hint='Connection dropped — move closer, power-cycle the bike, retry.';
- else hint='Unrecognised error — screenshot Setup → Raw BLE log and send it.';
+ else hint='Unrecognised error — screenshot Setup → Raw BLE log.';
  const b=$('bleerr');b.style.display='block';b.innerHTML='<b>Bluetooth error:</b> '+m.replace(/</g,'&lt;')+(hint?'<br>'+hint:'');}
-$('btConnect').onclick=async()=>{if(bleBusy)return;bleBusy=true;
- if(!navigator.bluetooth){bleErr('Web Bluetooth not available. iPhone: open this page in the Bluefy app. Android: use Chrome.');bleBusy=false;return}$('bleerr').style.display='none';
- try{const svc=$('svc').value.trim(),chr=$('chr').value.trim().toLowerCase();
-  const FFF0='0000fff0-0000-1000-8000-00805f9b34fb',FD00='0000fd00-0000-1000-8000-00805f9b34fb',FFE0='0000ffe0-0000-1000-8000-00805f9b34fb';
-  const FFF1='0000fff1-0000-1000-8000-00805f9b34fb'; // controller WRITE channel — never used, also blocked by lock
+
+function bytesOf(v){
+ if(v instanceof Uint8Array)return v;
+ if(ArrayBuffer.isView(v))return new Uint8Array(v.buffer,v.byteOffset,v.byteLength);
+ if(v instanceof ArrayBuffer)return new Uint8Array(v);
+ return Uint8Array.from(v);
+}
+const locked=new WeakSet();
+function lockChar(ch){
+ if(locked.has(ch))return true;
+ let ok=0;
+ ['writeValue','writeValueWithResponse','writeValueWithoutResponse'].forEach(m=>{
+  try{
+   const orig=typeof ch[m]==='function'?ch[m].bind(ch):null;
+   const wrapped=function(v){
+    const bytes=bytesOf(v);
+    const decision=FD.takeWrite(bytes,session);
+    const hex=FD.toHex(bytes);
+    if(!decision.ok){rawLog.push('BLOCKED '+hex);trimLog();return Promise.reject(new Error('Blocked by write gate: '+hex))}
+    rawLog.push('TX '+hex);trimLog();
+    if(!orig)return Promise.reject(new Error('Write is not supported on this characteristic'));
+    return orig(bytes);
+   };
+   wrapped.__fdGate=true;
+   Object.defineProperty(ch,m,{configurable:true,value:wrapped});
+   ok++;
+  }catch(e){rawLog.push('gate '+m+' failed '+(e&&e.message))}
+ });
+ if(ok)locked.add(ch);
+ return ok>0;
+}
+function chooseWrite(ch){
+ const p=ch.properties||{};
+ if(p.writeWithoutResponse&&typeof ch.writeValueWithoutResponse==='function')return'writeValueWithoutResponse';
+ if(p.write&&typeof ch.writeValueWithResponse==='function')return'writeValueWithResponse';
+ if(p.write&&typeof ch.writeValue==='function')return'writeValue';
+ if(typeof ch.writeValueWithoutResponse==='function')return'writeValueWithoutResponse';
+ if(typeof ch.writeValueWithResponse==='function')return'writeValueWithResponse';
+ if(typeof ch.writeValue==='function')return'writeValue';
+ return null;
+}
+function submit(bytes){
+ const job=writeChain.then(()=>{
+  if(!writeChar||!writeMethod)throw new Error('No write characteristic');
+  return writeChar[writeMethod](bytes);
+ });
+ writeChain=job.then(()=>{},()=>{});
+ return job;
+}
+function startHello(){
+ if(helloIv)clearInterval(helloIv);
+ const ping=()=>{if(!connected||!writeChar)return;submit(FD.HELLO).catch(e=>{rawLog.push('hello failed '+((e&&e.message)||e));trimLog()})};
+ ping();
+ helloIv=setInterval(ping,1000);
+}
+function stopLink(reason){
+ connected=false;writeChar=null;writeMethod=null;transportNote='';
+ if(helloIv)clearInterval(helloIv);helloIv=null;
+ session.active=false;session.allow=null;session.expectHex=null;
+ ramVerified=false;applied=null;armedKey=null;armedSave=false;bleBusy=false;
+ if(window.__bleIv)clearInterval(window.__bleIv);
+ $('btConnect').textContent='Connect BLE';
+ $('btSave').disabled=true;
+ if(!demo){$('status').textContent=reason||'Disconnected';$('status').className='badge'}
+ updateButtons();
+}
+async function findWriter(gatt){
+ const pairs=[[UUID.FFF0,UUID.FFF1,'FFF0/FFF1'],[UUID.FFE0,UUID.FFEC,'FFE0/FFEC']];
+ for(const [svc,uuid,note] of pairs){
+  try{
+   const service=await gatt.getPrimaryService(svc);
+   const ch=await service.getCharacteristic(uuid);
+   const method=chooseWrite(ch);
+   if(!method){rawLog.push(note+' has no write method');continue}
+   if(!lockChar(ch)||!ch[method]||!ch[method].__fdGate){rawLog.push(note+' write gate failed');continue}
+   rawLog.push(note+' via '+method+' '+JSON.stringify(ch.properties||{}));
+   return{ch:ch,method:method,note:note};
+  }catch(e){rawLog.push(note+' unavailable')}
+ }
+ return null;
+}
+
+$('btConnect').onclick=async()=>{
+ if(bleBusy||connected)return;bleBusy=true;
+ if(!navigator.bluetooth){bleErr('Web Bluetooth is not available. iPhone: open this page in Bluefy. Android: use Chrome.');bleBusy=false;return}
+ $('bleerr').style.display='none';
+ try{
+  const svc=$('svc').value.trim().toLowerCase();
+  const chr=$('chr').value.trim().toLowerCase();
   const okU=u=>/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(u);
-  const svcs=[...new Set([svc.toLowerCase(),FFF0,FD00,FFE0].filter(okU))];
-  // Bluefy/Web BLE: service filters only match ADVERTISED UUIDs (FD00), so FFF0 must be in optionalServices to be usable after connect.
-  const opt=[...new Set(svcs)]; // full 128-bit strings only (numeric short UUIDs can confuse some iOS Web-BLE browsers)
-    const opts=$('bleflt').checked?{filters:[{namePrefix:'Controller'},{services:[FD00]}],optionalServices:opt}:{acceptAllDevices:true,optionalServices:opt};
+  const opt=[...new Set([UUID.FFF0,UUID.FFE0,UUID.FD00,svc].filter(okU))];
+  const opts=$('bleflt').checked?{filters:[{namePrefix:'Controller'},{services:[UUID.FD00]}],optionalServices:opt}:{acceptAllDevices:true,optionalServices:opt};
   window.__rdo=opts;let dev;
-  // requestDevice is called FIRST (no awaits before it) so the tap's user-gesture is still valid — Bluefy/iOS reject otherwise.
   try{dev=await navigator.bluetooth.requestDevice(opts)}catch(e){let av=null;try{av=navigator.bluetooth.getAvailability?await navigator.bluetooth.getAvailability():null}catch(_){}
-   if(av===false)throw new Error('Bluetooth is off or unavailable. Turn on Bluetooth (and allow Bluefy Bluetooth access in iOS Settings).');throw e}
+   if(av===false)throw new Error('Bluetooth is off or unavailable.');throw e}
+  if(demo){clearInterval(demo);demo=null;$('btDemo').textContent='Demo mode'}
   $('status').textContent='Connecting…';const g=await dev.gatt.connect();
-  // Subscribe to EVERY notify/indicate char (startNotifications only). Count valid 0xAA packets per char; auto-select the first with ≥3 valid.
+  const writer=await findWriter(g);
+  if(writer){writeChar=writer.ch;writeMethod=writer.method;transportNote=writer.note+' '+writer.method}
+  else transportNote='no write characteristic — keep-alive and base map disabled';
+  const svcs=[...new Set([UUID.FFF0,UUID.FFE0,UUID.FD00,svc].filter(okU))];
   const subs=[];window.__subs=subs;let sel=null;
   for(const su of svcs){let s;try{s=await g.getPrimaryService(su)}catch(e){continue}
    let list=[];try{list=await s.getCharacteristics()}catch(e){}
    for(const c of list){if(!(c.properties&&(c.properties.notify||c.properties.indicate)))continue;lockChar(c);
     const rec={svc:su,uuid:c.uuid,valid:0,bytes:0};rec.feed=makeFeeder(p=>{rec.valid++;
-     if(!sel&&(rec.valid>=3||(chr&&c.uuid===chr&&rec.valid>=1))){sel=rec;window.__found=su+' / '+c.uuid;localStorage.fd_found=window.__found}
+     if(!sel&&(rec.valid>=3||(chr&&c.uuid===chr&&rec.valid>=1))){sel=rec}
      if(sel===rec)parse(p)});
     c.addEventListener('characteristicvaluechanged',e=>{const b=new Uint8Array(e.target.value.buffer);rec.bytes+=b.length;
-     rawLog.push(c.uuid.slice(4,8).toUpperCase()+': '+Array.from(b,x=>x.toString(16).padStart(2,'0')).join(' '));if(rawLog.length>40)rawLog.shift();rec.feed(b)});
+     rawLog.push(c.uuid.slice(4,8).toUpperCase()+': '+FD.toHex(b));trimLog();rec.feed(b)});
     try{await c.startNotifications();subs.push(rec)}catch(e){rawLog.push(c.uuid.slice(4,8)+': subscribe failed '+e.message)}}}
-  if(!subs.length)throw new Error('No notify characteristic found under '+svcs.join(', '));
-  const showBle=()=>{$('bleinfo').innerHTML=(dev.name||'?')+'<br>'+subs.map(r=>`${r.uuid.slice(4,8).toUpperCase()} (${r.svc.slice(4,8).toUpperCase()}): ${r.valid} valid / ${r.bytes} B${sel===r?' ← selected':''}`).join('<br>');$('rawlog').textContent=rawLog.join('\n')};window.__bleIv=setInterval(showBle,500);
+  if(!subs.length)throw new Error('No notify characteristic found. Looked for FFF0, FFE0 and FD00.');
+  connected=true;bleBusy=true;
+  $('status').dataset.name=dev.name||'Connected';
   $('status').textContent=dev.name||'Connected';$('status').className='badge ok';
-  detected=null;asked=false;dev.addEventListener('gattserverdisconnected',()=>{bleBusy=false;clearInterval(window.__bleIv);$('status').textContent='Disconnected';$('status').className='badge'});
- }catch(e){bleBusy=false;$('status').textContent='Error';$('status').className='badge';bleErr(e)}};
+  $('btConnect').textContent='Connected';
+  const showBle=()=>{$('bleinfo').innerHTML=(dev.name||'?')+' · '+(transportNote||'no transport')+'<br>'+subs.map(r=>r.uuid.slice(4,8).toUpperCase()+' ('+r.svc.slice(4,8).toUpperCase()+'): '+r.valid+' valid / '+r.bytes+' B'+(sel===r?' ← selected':'')).join('<br>')+'<br>Keep-alive: '+FD.HELLO_HEX};
+  window.__bleIv=setInterval(showBle,500);showBle();
+  if(writeChar)startHello();else rawLog.push('Writes disabled: '+transportNote);
+  detected=null;asked=false;
+  dev.addEventListener('gattserverdisconnected',()=>stopLink('Disconnected'));
+ }catch(e){bleBusy=false;connected=false;$('status').textContent='Error';$('status').className='badge';bleErr(e)}
+};
 
-// Profiles (preview only, clamped)
-function limits(){const c=cfg(),m=MODELS[c.model];return{bat:c.bms,ph:Math.min(c.ph,m.ph)}}
-function featureMap(){const c=cfg(),pv=PACK[c.pack];const s=Math.min(1,Math.max(0,(+$('op_str').value||0)/100));
- // regen battery-side current capped by BMS charge limit; disabled at top of charge
- const want=Math.min(60,Math.max(0,+$('op_amp').value||0));const backA=Math.floor(Math.min(want,c.chg)*s);const full=S.v!=null&&S.v>pv.vmax-1;
- const hold=Math.min(8,Math.max(0,Math.round(+$('hold_str').value||0)));
- return{want,one:$('op_on').checked,backA,full,hold:$('hold_on').checked,park:hold,
-  writes:[...($('op_on').checked?[['0x1A FollowConfig',3],['0x30 StopBackCurr (×4)',backA*4],['0x31 MaxBackCurr (×4)',backA*4],['0x2A+ Max_Dec (smooth onset ramp, units UNCONFIRMED)','gentle'],['0x8E nratio_0..3 (low→high rpm regen %, near-flat strong to stop, lowest step 90% to avoid end lurch, UNCONFIRMED)','90, 100, 100, 100']]:[['0x1A FollowConfig',0]]),
-   ...($('hold_on').checked?[['0x60 ParkConfig',2],['0xCF ParkCoeff',hold],['0xC6 SlowDownRpm (anti-rollback engage threshold, rpm, UNCONFIRMED)',50],['ParkTime (s×500, UNCONFIRMED)',5*500]]:[['0x60 ParkConfig',3]])]};}
-function renderFeat(){const f=featureMap();$('op_val').textContent=$('op_str').value;
- $('op_map').textContent=`→ regen battery current ${f.backA} A (selected ${f.want} A, cap = BMS charge ${cfg().chg} A)`+(f.want>cfg().chg?` — ⚠ ${f.want} A exceeds your BMS charge limit (${cfg().chg} A), capped. If your pack/BMS allows ${f.want} A charge, set the BMS charge field to ${f.want} in Setup.`:'')+(f.full?' — ⚠ pack near full: regen would be blocked':'');
- $('hold_map').textContent=`→ ParkCoeff ${f.park}/15 (app caps at 8 to limit heating); hold timeout fixed at 5 s → ParkTime = 2500 (header says ÷500 = seconds; unconfirmed)`;}
-['op_on','op_str','op_amp','hold_on','hold_str'].forEach(k=>{$(k).oninput=renderFeat;$(k).onchange=renderFeat});
-function renderProf(){setTimeout(renderFeat);const L=limits();let h='<tr><th>Mode</th><th>Batt A</th><th>Launch ph A</th><th>Mid %</th><th>Top %</th><th>Speed %</th><th></th></tr>';
- for(const[n,p]of Object.entries(PROFILES))h+=`<tr><td>${n}</td><td>${Math.floor(Math.min(p.batA,L.bat))}</td><td>${Math.floor(L.ph*p.launch)}</td><td>${p.mid*100}</td><td>${p.top*100}</td><td>${p.speed*100}</td><td><input type=radio name=pf value=${n} style="width:auto"></td></tr>`;
- $('proftbl').innerHTML=h;const c=cfg(),m=MODELS[c.model];if(+c.pack===72&&c.model==='ND72450')h;$('dry').textContent=`Hard caps: battery ≤ ${L.bat}A (BMS), phase ≤ ${L.ph}A (min of motor ${c.ph}A, ${c.model} ${m.ph}A), pack ${c.pack}V within controller ${m.vmin}–${m.vmax}V.`;}
-renderProf();
-$('devsw').onchange=e=>{if(e.target.checked&&!confirm('Developer mode only enables a DRY-RUN. No data is written to the controller. Continue?')){e.target.checked=false}$('btApply').disabled=!e.target.checked};
-$('btApply').onclick=()=>{const sel=document.querySelector('input[name=pf]:checked');if(!sel)return alert('Pick a profile');const F=featureMap();if(F.full&&F.one)return alert('Pack near full — regen change blocked.');if(!confirm('DRY-RUN: show what would be written? Nothing is sent.'))return;
- const L=limits(),p=PROFILES[sel.value];const backup={time:new Date().toISOString(),live:{...S},note:'Full param backup requires reading config addresses (unverified mapping)'};
- localStorage.fd_backup=JSON.stringify(backup);
- $('dry').textContent=`DRY-RUN ${sel.value}: would set battery ${Math.floor(Math.min(p.batA,L.bat))}A, launch phase ${Math.floor(L.ph*p.launch)}A, speed ${p.speed*100}%.\n  0x19 MaxLineCurr (/4) = ${Math.min(p.batA,L.bat)*4}\n  0x2A+ MaxPhaseCurr (/4) = ${Math.floor(L.ph)*4}\n  0x30+ LowSpeedPhaseCurr (%×128/100, UNCONFIRMED) = 128\n  0x30+ LowSpeedLineCurr = 128\n  0x30+ MidSppedPhaseCurr = ${Math.round(p.mid*128)}\n  0x30+ MidSpeedLineCurr = ${Math.round(p.mid*128)}\n  0x8E RatioMax (high-rpm %, UNCONFIRMED) = ${p.top*100}\n  0x1A ThrottleResponse = 0 (Line: smooth/progressive)\n  0x2A+ Max_Acc = gentle (units UNCONFIRMED; tune in official app)\n  Field weakening: ${p.fw}\n${F.writes.map(w=>'  '+w[0]+' = '+w[1]).join('\n')}\nBackup saved to this browser.\nNOTHING SENT — write protocol for these parameters is unverified.`;};
-document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('.tab').forEach(x=>x.classList.remove('on'));$('t-'+b.dataset.t).classList.add('on')});
-if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js?v=16').catch(()=>{});
-$('ver').textContent=APP_VER;$('bleflt').checked=localStorage.fd_bleflt==='1';$('bleflt').onchange=()=>localStorage.fd_bleflt=$('bleflt').checked?'1':'0';
-$('btTest').onclick=()=>{const out=$('testout');const log=s=>{out.textContent+=s+'\n'};out.textContent='';
- if(!navigator.bluetooth){log('navigator.bluetooth = undefined (not a Web BLE browser)');return}
- log('UA: '+navigator.userAgent);log('isSecureContext: '+window.isSecureContext);
- // call requestDevice synchronously inside the tap (before any await)
- const p=navigator.bluetooth.requestDevice({acceptAllDevices:true});
- p.then(d=>{log('requestDevice OK → name="'+d.name+'" id='+d.id+' gatt='+!!d.gatt);try{d.gatt&&d.gatt.connected&&d.gatt.disconnect()}catch(_){}}).catch(e=>{const raw={type:typeof e,name:e&&e.name,message:e&&e.message,code:e&&e.code,str:String(e)};try{raw.json=JSON.stringify(e)}catch(_){}log('requestDevice ERROR: '+JSON.stringify(raw))})
- .finally(async()=>{try{log('getAvailability: '+(navigator.bluetooth.getAvailability?await navigator.bluetooth.getAvailability():'n/a'))}catch(e){log('getAvailability ERROR: '+e)}});};
-$('btReset').onclick=async()=>{try{for(const r of await navigator.serviceWorker.getRegistrations())await r.unregister();for(const k of await caches.keys())await caches.delete(k)}catch(e){}location.replace(location.pathname+'?v='+Date.now())};
-if(location.hash.includes('demo'))$('btDemo').click();
-if(location.hash.includes('prof'))document.querySelector('nav button[data-t=prof]').click();
+async function waitReadback(step,timeout){
+ const checks=FD.readbackChecks(step);const start={};
+ checks.forEach(c=>{const b=FD.blockOf(c.addr);start[b]=CAP[b]?CAP[b].gen:0});
+ const t0=Date.now();
+ for(;;){
+  if(!connected)return{ok:false,reason:'disconnect'};
+  const f=faultNow();if(f.fresh&&f.bits)return{ok:false,reason:'fault',bits:f.bits};
+  const all=checks.every(c=>{const b=FD.blockOf(c.addr);const cap=CAP[b];return cap&&cap.gen>start[b]&&cap.words[c.addr-b]===(c.word&0xFFFF)});
+  if(all)return{ok:true};
+  if(Date.now()-t0>=timeout)return{ok:false,reason:'timeout'};
+  await sleep(50);
+ }
+}
+async function writeSteps(entries,allow){
+ session.allow=allow;session.active=true;session.expectHex=null;
+ try{
+  for(let i=0;i<entries.length;i++){
+   const step=entries[i];
+   if(!connected||!writeChar)throw new Error('Disconnected. Power-cycle the controller to revert RAM.');
+   const f=faultNow();
+   if(!f.fresh)throw new Error(i?'No recent fault word (0xE3). Stopped. Power-cycle the controller to revert RAM.':'No recent fault word (0xE3). Nothing was written. Wait for live data, then try again.');
+   if(f.bits)throw new Error(faultText(f.bits)+(i?' Stopped. Power-cycle the controller to revert RAM.':' Nothing was written.'));
+   log('Writing '+(i+1)+'/'+entries.length+' '+step.label+' → '+(step.word!=null?step.word:'stamp'));
+   const t0=Date.now();
+   session.expectHex=FD.toHex(step.frame);
+   await submit(step.frame);
+   const rb=await waitReadback(step,3000);
+   if(!rb.ok){
+    if(rb.reason==='fault')throw new Error(faultText(rb.bits)+' Stopped. Power-cycle the controller to revert RAM.');
+    if(rb.reason==='disconnect')throw new Error('Disconnected during read-back. Power-cycle the controller to revert RAM.');
+    throw new Error('Read-back timeout for '+step.label+'. Stopped writing. Power-cycle the controller to revert RAM.');
+   }
+   log('Verified '+step.label);
+   const left=100-(Date.now()-t0);
+   if(left>0&&i<entries.length-1)await sleep(left);
+  }
+ }finally{session.active=false;session.allow=null;session.expectHex=null}
+}
+async function waitSave(beforeCount,timeout){
+ const t0=Date.now();const startGen=CAP[0x00]?CAP[0x00].gen:0;
+ for(;;){
+  if(!connected)return{ok:false,reason:'disconnect'};
+  const f=faultNow();if(f.fresh&&f.bits)return{ok:false,reason:'fault',bits:f.bits};
+  const a0=latestWord(0xA0);
+  if(a0!=null&&a0!==0x0488)return{ok:false,reason:'a0'};
+  const cap=CAP[0x00];
+  if(beforeCount!=null&&cap&&cap.gen>startGen&&cap.words[5]===((beforeCount+1)&0xFFFF))return{ok:true,confirmed:true};
+  if(beforeCount==null&&cap&&cap.gen>startGen&&a0===0x0488)return{ok:true,confirmed:false};
+  if(Date.now()-t0>=timeout)return{ok:false,reason:'timeout',confirmed:false};
+  await sleep(50);
+ }
+}
 
-// ---- Tune backup: PASSIVE capture of streamed blocks (no requests sent) ----
-function backupObj(){const blocks={};for(const a of UNIQUE)if(CAP[a])blocks['0x'+a.toString(16).toUpperCase().padStart(2,'0')]={tableId:CAP[a].id,words16:Array.from({length:6},(_,i)=>CAP[a].data[2*i]|CAP[a].data[2*i+1]<<8),rawPacketHex:CAP[a].hex,timesSeen:CAP[a].seen};
- return{app:'Fardriver Dash',status:'UNVERIFIED — passive capture, not yet checked on real hardware',created:new Date().toISOString(),device:$('status').textContent,model:$('model').value,
-  coverage:`${Object.keys(blocks).length}/${UNIQUE.length} address blocks`,note:'Each block = 6×16-bit words starting at the address. All packets CRC-verified (0xAA frame, CRC16 0xA001 init 0x7F3C). Live-telemetry blocks (E2/E8/EE/D6/F4…) change constantly.',blocks}}
-function renderBk(){const n=UNIQUE.filter(a=>CAP[a]).length;$('bkprog').textContent=`Captured ${n}/${UNIQUE.length} blocks`+(n===UNIQUE.length?' ✅ complete':' — keep connected ~30 s');}
-setInterval(()=>$('bkprog')&&renderBk(),500);
-$('btBkSave').onclick=()=>{const b=backupObj();localStorage.fd_tune=JSON.stringify(b);$('bkmsg').textContent='Saved in this browser: '+b.coverage+(b.coverage.startsWith(UNIQUE.length+'/')?'':' (INCOMPLETE)');};
-$('btBkExport').onclick=async()=>{const b=localStorage.fd_tune?JSON.parse(localStorage.fd_tune):backupObj();
- const hex=Object.entries(b.blocks).map(([a,x])=>a+': '+x.rawPacketHex).join('\n');const name='fardriver-tune-'+b.created.slice(0,19).replace(/:/g,'-');
+function gates(){
+ if(!ticksOk())return'Tick all four confirmations. Nothing was written.';
+ if(!connected||!writeChar)return'Connect to the controller over BLE first. Demo mode cannot write.';
+ const f=faultNow();
+ if(!f.fresh)return'No recent fault word from 0xE3. Wait until live data is flowing.';
+ if(f.bits)return faultText(f.bits)+' Clear the fault before writing.';
+ const need=FD.neededReady(CAP),full=FD.backupReady(CAP);
+ if(!need.ok||!full.ok){
+  return'Wait until every param block has been captured and the base-map blocks have been seen twice with the same value.'
+   +(full.missing.length?' Missing '+full.missing.map(FD.hexAddr).join(', ')+'.':'')
+   +(need.unstable.length?' Unstable '+need.unstable.map(FD.hexAddr).join(', ')+'.':'');
+ }
+ return'';
+}
+function liveBackup(){
+ const c=cfg();
+ return FD.backupObject(CAP,{device:$('status').textContent,model:c.model,setup:{series:c.series,polePairs:c.pp,bms:c.bms,bmschg:c.chg,phmax:c.ph,igr:c.igr,gr:c.gr,diff:c.diff,wheel:c.wheel,rf:c.rf}});
+}
+function stampName(){return new Date().toISOString().slice(0,19).replace(/:/g,'-')}
+function anchorDownload(file){const u=URL.createObjectURL(file);const a=document.createElement('a');a.href=u;a.download=file.name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),4000)}
+async function deliverJson(obj,filename,opts){
+ const text=JSON.stringify(obj,null,1);
+ if(!opts||opts.persist!==false){
+  try{localStorage.fd_full_backup=text}catch(e){}
+  try{localStorage.fd_tune=text}catch(e){}
+  lastBackup=obj;
+ }
+ const file=new File([text],filename,{type:'application/json'});
+ if(navigator.canShare&&navigator.canShare({files:[file]})){
+  try{await navigator.share({files:[file],title:filename});return'shared'}catch(e){if(e&&e.name==='AbortError'){anchorDownload(file);return'saved in this browser (share cancelled)'}}
+ }
+ anchorDownload(file);
+ return'downloaded';
+}
+
+$('btApply').onclick=async()=>{
+ if(busy)return;
+ mapErr('');
+ const why=gates();if(why){mapErr(why);return}
+ const plan=FD.buildBaseMap(mapCfg(cfg()),readStable,{requireReady:true});
+ if(!plan.ok){mapErr(plan.errors.join(' '));return}
+ const key=plan.entries.map(e=>e.addr.toString(16)+':'+e.word).join(',');
+ busy=true;updateButtons();
+ let started=false;
+ try{
+  if(armedKey===key){
+   started=true;armedKey=null;$('applyhint').textContent='';
+   await writeSteps(plan.entries,'ram');
+   applied={};plan.entries.forEach(e=>{applied[e.addr]=e.word});
+   ramVerified=true;
+   log('All '+plan.entries.length+' values verified in RAM. Press Save to flash to keep them, or power-cycle to revert.');
+   mapErr('');
+   return;
+  }
+  const how=await deliverJson(liveBackup(),'fardriver-backup-'+stampName()+'.json');
+  armedKey=key;armedRestore=null;armedSave=false;
+  const hint='Backup '+how+' ('+FD.PARAM_BLOCKS.length+' param blocks). Review the table, then press Apply base map again to write RAM. Flash is not changed.';
+  $('applyhint').textContent=hint;log(hint);renderMap();
+ }catch(e){
+  if(started){ramVerified=false;applied=null}
+  armedKey=null;
+  const msg=(e&&e.message)||String(e);log(msg);mapErr(msg);
+ }finally{busy=false;updateButtons()}
+};
+
+$('btRestore').onclick=async()=>{
+ if(busy)return;
+ mapErr('');
+ if(!lastBackup){mapErr('No backup is stored in this browser yet.');return}
+ const why=gates();if(why){mapErr(why);return}
+ const before=FD.wordsFromBackup(lastBackup);
+ const plan=FD.buildRestore(before);
+ if(!plan.ok){mapErr(plan.errors.join(' '));return}
+ const key=plan.entries.map(e=>e.addr.toString(16)+':'+e.word).join(',');
+ busy=true;updateButtons();
+ let started=false;
+ try{
+  if(armedRestore===key){
+   started=true;armedRestore=null;$('applyhint').textContent='';
+   const snap=liveBackup();
+   const how=await deliverJson(snap,'fardriver-before-restore-'+stampName()+'.json',{persist:false});
+   log('Current RAM saved ('+how+') before restore.');
+   await writeSteps(plan.entries,'restore');
+   applied={};plan.entries.forEach(e=>{applied[e.addr]=e.word});
+   ramVerified=true;
+   log('Restore verified in RAM for the base-map addresses. Save to flash stores them, or power-cycle to revert.');
+   mapErr('');
+   return;
+  }
+  armedRestore=key;armedKey=null;armedSave=false;
+  const hint='Restore is armed for '+plan.entries.length+' base-map addresses from the saved backup. Press Restore backup again to write them to RAM.';
+  $('applyhint').textContent=hint;log(hint);
+ }catch(e){
+  if(started){ramVerified=false;applied=null}
+  armedRestore=null;
+  const msg=(e&&e.message)||String(e);log(msg);mapErr(msg);
+ }finally{busy=false;updateButtons()}
+};
+
+$('btSave').onclick=async()=>{
+ if(busy)return;
+ mapErr('');
+ if(!ramVerified||!targetsMatch()){ramVerified=false;updateButtons();mapErr('RAM no longer matches the verified map. Apply again. Nothing was saved.');return}
+ if(!ticksOk()){mapErr('Tick all four confirmations before saving to flash.');return}
+ if(!connected||!writeChar){mapErr('Connect to the controller first.');return}
+ const f=faultNow();
+ if(!f.fresh||f.bits){mapErr(!f.fresh?'No recent fault word. Save was not sent.':faultText(f.bits)+' Save was not sent.');return}
+ busy=true;updateButtons();
+ try{
+  if(!armedSave){
+   armedSave=true;armedKey=null;armedRestore=null;
+   const hint='Save to flash writes the date stamp to 0x22, then 88 04 to 0xA0. Press Save to flash again to send those two frames. No other value is written to 0xA0.';
+   $('applyhint').textContent=hint;log(hint);return;
+  }
+  armedSave=false;$('applyhint').textContent='';
+  if(!targetsMatch())throw new Error('RAM changed. Flash command was not sent.');
+  session.allow='save';session.active=true;session.expectHex=null;
+  const stamp=FD.saveStampFrame(new Date());
+  log('Writing '+stamp.label);
+  session.expectHex=FD.toHex(stamp.frame);
+  const t0=Date.now();
+  await submit(stamp.frame);
+  const rb=await waitReadback(stamp,3000);
+  if(!rb.ok){
+   if(rb.reason==='fault')throw new Error(faultText(rb.bits)+' Stopped before the flash command. Power-cycle the controller to revert RAM.');
+   throw new Error('Save stamp was not read back. Stopped before the flash command. Power-cycle the controller to revert RAM.');
+  }
+  const left=100-(Date.now()-t0);if(left>0)await sleep(left);
+  const f2=faultNow();
+  if(!f2.fresh||f2.bits)throw new Error((!f2.fresh?'No recent fault word. ':faultText(f2.bits))+' Flash command was not sent. Power-cycle the controller to revert RAM.');
+  const before=latestWord(0x05);
+  const cmd=FD.saveCommandFrame();
+  log('Writing save command 88 04 to 0xA0');
+  session.expectHex=FD.toHex(cmd);
+  await submit(cmd);
+  const saved=await waitSave(before,3000);
+  if(saved.reason==='fault')throw new Error(faultText(saved.bits)+' The save command was already sent. Check the controller before you power-cycle.');
+  if(saved.reason==='a0')throw new Error('0xA0 did not read 88 04. Do not send any other value. Power-cycle and check the controller.');
+  if(saved.confirmed){log('Save count incremented. Flash save confirmed.');mapErr('')}
+  else{
+   const msg=before==null
+    ?'Save command sent. The save counter was not in the capture, so flash save is not confirmed. Check the controller before riding.'
+    :'Save command sent, but the save count did not increment within 3 s. Check the controller before you power-cycle.';
+   log(msg);mapErr(msg);
+  }
+ }catch(e){
+  const msg=(e&&e.message)||String(e);log(msg);mapErr(msg);
+ }finally{session.active=false;session.allow=null;session.expectHex=null;busy=false;updateButtons()}
+};
+
+function renderMap(){
+ const c=cfg();
+ const plan=FD.buildBaseMap(mapCfg(c),readStable,{requireReady:false});
+ const need=FD.neededReady(CAP),full=FD.backupReady(CAP);
+ $('mapsum').textContent='Model '+c.model+' · pole pairs '+c.pp+' · BMS '+c.bms+' A · charge '+c.chg+' A · motor phase max '+c.ph+' A. Edit limits in Setup.';
+ $('mapnotes').textContent=plan.notes.concat(plan.errors).join(' ');
+ let rows='';
+ plan.entries.forEach(e=>{
+  const diff=e.current!=null&&e.word!=null&&e.current!==e.word;
+  rows+='<div class="diffrow'+(diff?' chg':'')+'"><div class="addr">'+FD.hexAddr(e.addr)+' · '+e.name+'</div><div>Now '+e.currentText+'</div><div class="new">New '+e.nextText+'</div></div>';
+ });
+ $('difftbl').innerHTML=rows;
+ const wait=full.missing.length?' · waiting for '+full.missing.length+' more':' · full backup ready';
+ $('mapstat').textContent='Param blocks '+(FD.PARAM_BLOCKS.length-full.missing.length)+'/'+FD.PARAM_BLOCKS.length+wait
+  +'. Needed stable '+(FD.NEEDED_BLOCKS.length-need.missing.length-need.unstable.length)+'/'+FD.NEEDED_BLOCKS.length
+  +(need.unstable.length?' · unstable '+need.unstable.map(FD.hexAddr).join(', '):'');
+}
+function renderBk(){
+ const n=FD.PARAM_BLOCKS.filter(a=>CAP[a]).length;
+ $('bkprog').textContent='Captured '+n+'/'+FD.PARAM_BLOCKS.length+' param blocks'+(n===FD.PARAM_BLOCKS.length?' · complete':' — keep connected until the count stops climbing');
+}
+setInterval(()=>{renderBk();renderMap();updateButtons()},500);
+renderMap();
+
+function rememberBackup(obj){lastBackup=obj;try{localStorage.fd_full_backup=JSON.stringify(obj)}catch(e){}try{localStorage.fd_tune=JSON.stringify(obj)}catch(e){}updateButtons()}
+$('btBkSave').onclick=()=>{const b=liveBackup();rememberBackup(b);$('bkmsg').textContent='Saved in this browser: '+b.coverage+(b.coverage.startsWith(FD.PARAM_BLOCKS.length+'/')?'':' (INCOMPLETE — Apply will wait)')};
+$('btBkExport').onclick=async()=>{
+ const b=lastBackup||liveBackup();
+ const hex=Object.entries(b.blocks||{}).map(([a,x])=>a+': '+(x.rawPacketHex||'')).join('\n');
+ const name='fardriver-tune-'+(b.created||stampName()).slice(0,19).replace(/:/g,'-');
  const files=[new File([JSON.stringify(b,null,1)],name+'.json',{type:'application/json'}),new File([hex],name+'.hex.txt',{type:'text/plain'})];
  if(navigator.canShare&&navigator.canShare({files}))try{await navigator.share({files,title:name});return}catch(e){}
- for(const f of files){const u=URL.createObjectURL(f);const a=document.createElement('a');a.href=u;a.download=f.name;a.click();setTimeout(()=>URL.revokeObjectURL(u),2000)}};
+ files.forEach(anchorDownload);
+};
+
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('.tab').forEach(x=>x.classList.remove('on'));$('t-'+b.dataset.t).classList.add('on')});
+if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js?v=17').catch(()=>{});
+$('ver').textContent=APP_VER;
+$('bleflt').checked=localStorage.fd_bleflt==='1';
+$('bleflt').onchange=()=>localStorage.fd_bleflt=$('bleflt').checked?'1':'0';
+$('btTest').onclick=()=>{const out=$('testout');const logl=s=>{out.textContent+=s+'\n'};out.textContent='';
+ if(!navigator.bluetooth){logl('navigator.bluetooth = undefined (not a Web BLE browser)');return}
+ logl('UA: '+navigator.userAgent);logl('isSecureContext: '+window.isSecureContext);
+ const p=navigator.bluetooth.requestDevice({acceptAllDevices:true});
+ p.then(d=>{logl('requestDevice OK → name="'+d.name+'" id='+d.id+' gatt='+!!d.gatt);try{d.gatt&&d.gatt.connected&&d.gatt.disconnect()}catch(_){}}).catch(e=>{const raw={type:typeof e,name:e&&e.name,message:e&&e.message,code:e&&e.code,str:String(e)};try{raw.json=JSON.stringify(e)}catch(_){}logl('requestDevice ERROR: '+JSON.stringify(raw))})
+ .finally(async()=>{try{logl('getAvailability: '+(navigator.bluetooth.getAvailability?await navigator.bluetooth.getAvailability():'n/a'))}catch(e){logl('getAvailability ERROR: '+e)}});};
+$('btReset').onclick=async()=>{try{for(const r of await navigator.serviceWorker.getRegistrations())await r.unregister();for(const k of await caches.keys())await caches.delete(k)}catch(e){}location.replace(location.pathname+'?v='+Date.now())};
+try{if(localStorage.fd_full_backup)lastBackup=JSON.parse(localStorage.fd_full_backup);else if(localStorage.fd_tune)lastBackup=JSON.parse(localStorage.fd_tune)}catch(e){lastBackup=null}
+updateButtons();
+if(location.hash.includes('demo'))$('btDemo').click();
+if(location.hash.includes('prof')||location.hash.includes('map'))document.querySelector('nav button[data-t=map]').click();

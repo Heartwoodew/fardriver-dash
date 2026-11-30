@@ -12,9 +12,20 @@ button{background:#243040;color:var(--fg);border:0;border-radius:12px;padding:12
 .err{margin-top:10px;border-radius:16px;padding:12px;background:#1d3a2a}.err.on{background:#4a1a1a}
 nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:#10161e;padding:8px 8px calc(8px + env(safe-area-inset-bottom))}nav button{flex:1;margin:0 4px}
 .tab{display:none}.tab.on{display:block}label{display:block;margin:10px 0 4px;color:var(--mut)}input,select{width:100%;padding:10px;border-radius:10px;border:0;background:#243040;color:var(--fg);font-size:16px}
-.note{font-size:13px;color:var(--mut)}.warnbox{background:#3a2a10;border-radius:12px;padding:10px;font-size:14px}table{width:100%;border-collapse:collapse}td,th{padding:6px;border-bottom:1px solid #243040;text-align:left}
+input[type=checkbox]{width:auto;margin-top:2px}
+.note{font-size:13px;color:var(--mut)}.warnbox,.banner{background:#3a2a10;border-radius:12px;padding:10px;font-size:14px}
+.banner{margin:0 0 10px}
+.chk{display:flex;gap:10px;align-items:flex-start;margin:8px 0;color:var(--fg)}
+.stack button{width:100%;margin:8px 0 0}
+.note{overflow-wrap:anywhere}
+.diffrow{background:var(--card);border-radius:12px;padding:10px 12px;margin:8px 0;font-size:14px}
+.diffrow .addr{font-weight:700}
+.diffrow .new{color:var(--ok)}
+.diffrow.chg{outline:1px solid #1d5a37}
+#writelog,#rawlog,#testout{white-space:pre-wrap;word-break:break-word}
 </style></head><body>
-<header><h1>⚡ Fardriver Dash <small id="ver" style="font-size:12px;color:#8a97a8">v16</small></h1><span id="status" class="badge">Disconnected</span></header>
+<header><h1>⚡ Fardriver Dash <small id="ver" style="font-size:12px;color:#8a97a8">v17</small></h1><span id="status" class="badge">Disconnected</span></header>
+<div class="banner" role="note">Write path verified on other Fardriver firmware only; backup first.</div>
 <div style="display:flex;gap:8px;margin-bottom:10px"><button class="pri" id="btConnect" style="flex:1">Connect BLE</button><button id="btDemo" style="flex:1">Demo mode</button></div>
 <div id="bleerr" class="err on" style="display:none;margin:0 0 10px"></div>
 <section id="t-dash" class="tab on">
@@ -30,51 +41,71 @@ nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:#10161e;paddi
  <div class="err" id="errbox"><b id="errtitle">No faults</b><div id="errlist" class="note"></div></div>
  <p class="note" id="pkt">Packets: 0</p>
 </section>
-<section id="t-prof" class="tab">
- <h2>Profiles</h2>
- <div class="warnbox">🔒 <b>Writing is DISABLED.</b> Profiles are preview only, clamped to your safe limits. The Fardriver write encoding for limit parameters is not verified, so this app never sends anything to the controller. Use the official Fardriver app to change settings for now.</div>
- <p class="note">All modes: full launch phase current, 200A battery, smooth progressive throttle (no snatch). Modes differ only in mid/top end.</p><table id="proftbl"></table>
- <h3>One-pedal driving</h3>
- <label><input type="checkbox" id="op_on" style="width:auto" checked> Regen when throttle released (FollowConfig = 3 "EABS when release throttle")</label>
- <label>Regen current (max 60 A)</label><select id="op_amp"><option>30</option><option>45</option><option selected>60</option></select>
- <label>Regen strength: <b id="op_val">100</b>% of your BMS charge limit (max, all modes) — smooth onset (Max_Dec) then stays strong to a stop (nratio 90/100/100/100). Regen still fades in the last few km/h (no back-EMF near 0 rpm) — finish with the brake; hold (5 s anti-rollback) only slows roll-back, it is not a parking brake</label><input type="range" id="op_str" min="0" max="100" value="100">
- <p class="note" id="op_map"></p>
- <h3>Hold when stationary</h3>
- <label><input type="checkbox" id="hold_on" style="width:auto" checked> Anti-rollback / slope park (ParkConfig = 2 "SlowDownPark")</label>
- <label>Hold strength (ParkCoeff 0–15, capped)</label><input type="range" id="hold_str" min="0" max="8" value="6">
- <p class="note" id="hold_map"></p>
- <div class="warnbox">⚠ <b>Limits:</b> Fardriver regen cannot bring the bike to a full stop — regen fades to zero near 0 rpm, so one-pedal still needs the brake to stop. "Hold" is anti-rollback (limits roll to a crawl at reduced current, times out after 5 s via ParkTime) — <b>not</b> a true electronic handbrake; use the mechanical brake/side-stand on hills. Regen on a full pack can trip the BMS charge cut-off (losing regen suddenly, or killing power on some BMSs); holding at standstill pushes current through one phase and heats the motor/controller.</div>
- <label><input type="checkbox" id="devsw" style="width:auto"> Developer: enable write pipeline (DRY-RUN only, nothing transmitted)</label>
- <button id="btApply" disabled>Back up params, then apply profile (dry-run)</button>
- <pre id="dry" class="note" style="white-space:pre-wrap"></pre>
+<section id="t-map" class="tab">
+ <h2>Base map</h2>
+ <p class="note">Conservative map for an ND96850. Apply writes RAM one address at a time and waits for the controller to echo it. Save to flash is a separate button. A power cycle reverts unsaved RAM.</p>
+ <p class="note">The old one-pedal preview (FollowConfig 3, regen ×4, nratio) is experimental and is not writable.</p>
+ <label for="series">Pack series (required — no default)</label>
+ <select id="series">
+  <option value="">Choose pack series…</option>
+  <option value="20S-NMC">20S NMC — low-voltage cutoff 62.0 V</option>
+  <option value="21S-NMC">21S NMC — low-voltage cutoff 65.1 V</option>
+  <option value="24S-LFP">24S LFP — low-voltage cutoff 72.0 V</option>
+  <option value="23S-LFP">23S LFP — low-voltage cutoff 69.0 V</option>
+ </select>
+ <p class="note" id="mapsum"></p>
+ <p class="note" id="mapnotes"></p>
+ <div id="difftbl"></div>
+ <p class="note" id="mapstat">Captured 0 blocks</p>
+ <label class="chk"><input type="checkbox" id="ok_pp"> Pole pairs confirmed (QS165 60H is 5 — change the number in Setup if this motor is different)</label>
+ <label class="chk"><input type="checkbox" id="ok_pack"> Pack series selected matches this battery</label>
+ <label class="chk"><input type="checkbox" id="ok_safe"> Wheels are off the ground and the vehicle is safe</label>
+ <label class="chk"><input type="checkbox" id="ok_app"> Official Fardriver app is closed</label>
+ <div class="stack">
+  <button class="pri" id="btApply" type="button">Apply base map</button>
+  <button id="btSave" type="button" disabled>Save to flash</button>
+  <button id="btRestore" type="button" disabled>Restore backup</button>
+ </div>
+ <p class="note" id="applyhint"></p>
+ <div id="maperr" class="err on" style="display:none"></div>
+ <pre id="writelog" class="note"></pre>
 </section>
 <section id="t-set" class="tab">
  <h2>Setup</h2>
- <label>Controller model (sets voltage limits)</label><select id="model"><option value="ND72450">ND72450 (≤72V nominal, 450A phase peak)</option><option value="ND961000">ND961000 (≤96V nominal, 1000A phase peak)</option></select>
- <label>Battery pack</label><select id="pack"><option value="auto">Auto-detect from voltage</option><option value="48">48V BMW SDI (manual)</option><option value="72">72V (manual)</option></select>
- <label>BMS max battery current (A)</label><input id="bms" type="number" value="200">
- <label>BMS max CHARGE current (A) — caps regen</label><input id="bmschg" type="number" value="30">
- <label>Motor safe max phase current (A) — QS165 60H</label><input id="phmax" type="number" value="400">
- <label>Motor pole pairs</label><input id="pp" type="number" value="16">
- <label>Reduction gear ratio (motor → transfer case)</label><input id="gr" type="number" step="0.01" value="6.5">
+ <label>Controller model</label>
+ <select id="model">
+  <option value="ND96850">ND96850 (96V class, 450A line / 850A phase hardware)</option>
+  <option value="ND72450">ND72450 (≤72V nominal, 450A phase peak)</option>
+  <option value="ND961000">ND961000 (≤96V nominal, 1000A phase peak)</option>
+ </select>
+ <label>Battery pack (dash voltage warning)</label>
+ <select id="pack"><option value="auto">Auto-detect from voltage</option><option value="48">48V (manual)</option><option value="72">72V (manual)</option></select>
+ <label>BMS max battery current (A) — line current is capped at 0.9× this</label><input id="bms" type="number" value="200">
+ <label>BMS max CHARGE current (A) — regen is capped at this minus 2 A</label><input id="bmschg" type="number" value="30">
+ <label>Motor safe max phase current (A)</label><input id="phmax" type="number" value="400">
+ <label>Motor pole pairs (QS165 60H = 5)</label><input id="pp" type="number" value="5">
+ <label>Motor internal gearbox ratio (QS165 ≈ 2.37). Set to 1 if the reduction ratio below already includes it.</label><input id="igr" type="number" step="0.01" value="2.37">
+ <label>Reduction gear ratio (motor output → transfer case)</label><input id="gr" type="number" step="0.01" value="6.5">
  <label>Diff ratio (Sierra)</label><input id="diff" type="number" step="0.001" value="3.909">
  <label>Tyre circumference (m) — 32" ≈ 2.55</label><input id="wheel" type="number" step="0.001" value="2.55">
- <label>RPM factor (rpm = raw × factor ÷ pole pairs)</label><input id="rf" type="number" step="0.1" value="4">
- <p class="note">Speed/RPM scaling comes from community code — calibrate against GPS. Safety values are placeholders; enter your real BMS and motor limits.</p>
- <h3>Tune backup (passive, read-only)</h3>
- <div class="warnbox">UNVERIFIED until tested on real hardware. The controller streams its memory blocks continuously; this records every CRC-valid block without sending anything. No read-request command is sent (none is documented safely). <b>Also screenshot every parameter page in the official Fardriver app</b> as a second backup.</div>
+ <label>RPM factor (motor rpm = raw × factor ÷ pole pairs)</label><input id="rf" type="number" step="0.1" value="4">
+ <p class="note">Road speed divides motor rpm by the internal gearbox, the reduction ratio and the diff. Calibrate against GPS. Safety values are yours to enter.</p>
+ <h3>Tune backup</h3>
+ <div class="warnbox">The controller streams its memory after the hello keep-alive. This page records every CRC-valid block. Apply base map downloads a JSON file of all param blocks before it writes. Screenshot the official app as a second copy.</div>
  <p class="note" id="bkprog">Captured 0 blocks</p>
- <div style="display:flex;gap:8px"><button id="btBkSave" style="flex:1">Save backup</button><button id="btBkExport" style="flex:1">Export / Share</button></div>
+ <div style="display:flex;gap:8px"><button id="btBkSave" style="flex:1" type="button">Save backup</button><button id="btBkExport" style="flex:1" type="button">Export / Share</button></div>
  <p class="note" id="bkmsg"></p>
  <h3>Bluetooth diagnostics</h3>
- <div style="display:flex;gap:8px"><button id="btTest" style="flex:1">Test Bluetooth</button><button id="btReset" style="flex:1">Reset app cache</button></div>
- <p class="note">Test = minimal requestDevice({acceptAllDevices:true}) with no services; screenshot the output. If it fails but "Filter to Fardriver only" works, leave the filter ON.</p>
- <pre id="testout" class="note" style="white-space:pre-wrap;word-break:break-all;background:#10161e;padding:8px;border-radius:8px"></pre>
- <label><input type="checkbox" id="bleflt" style="width:auto"> Filter to Fardriver only (name "Controller…" or advertised FD00). Off = show all devices.</label>
- <label>BLE service UUID</label><input id="svc" value="0000fff0-0000-1000-8000-00805f9b34fb">
- <label>Notify characteristic UUID (FFF2 data stream; blank = auto-discover first NOTIFY char; FFF1 write channel is never used)</label><input id="chr" value="0000fff2-0000-1000-8000-00805f9b34fb"><p class="note" id="bleinfo">Scans for names starting "Controller" (e.g. Controller Wired-3432C35D) or advertised service FD00/FFE0; data service FFF0.</p>
- <label>Raw BLE log (last 40 notifications — screenshot this)</label><pre id="rawlog" class="note" style="white-space:pre-wrap;word-break:break-all;max-height:300px;overflow:auto;background:#10161e;padding:8px;border-radius:8px"></pre>
- <p class="note"><b>iPhone:</b> Safari and Chrome on iOS have no Web Bluetooth. Open this page in the free <b>Bluefy – Web BLE Browser</b> app. Android: Chrome works directly. Close the official Fardriver app first (the BLE dongle accepts one connection).</p>
+ <div style="display:flex;gap:8px"><button id="btTest" style="flex:1" type="button">Test Bluetooth</button><button id="btReset" style="flex:1" type="button">Reset app cache</button></div>
+ <p class="note">Test = minimal requestDevice({acceptAllDevices:true}) with no services; screenshot the output.</p>
+ <pre id="testout" class="note" style="background:#10161e;padding:8px;border-radius:8px"></pre>
+ <label class="chk"><input type="checkbox" id="bleflt"> Filter to Fardriver only (name "Controller…" or advertised FD00). Off = show all devices.</label>
+ <label>BLE service UUID (optional extra)</label><input id="svc" value="0000fff0-0000-1000-8000-00805f9b34fb">
+ <label>Notify characteristic UUID (blank = auto). FFF0 uses notify FFF2 and write FFF1. FFE0 uses FFEC for both.</label><input id="chr" value="0000fff2-0000-1000-8000-00805f9b34fb">
+ <p class="note" id="bleinfo">Keep-alive is only AA 13 EC 07 01 5F 10 EF, on connect and every 1 s.</p>
+ <label>Raw BLE log (last lines — screenshot this)</label><pre id="rawlog" class="note" style="max-height:300px;overflow:auto;background:#10161e;padding:8px;border-radius:8px"></pre>
+ <p class="note"><b>iPhone:</b> open this page in Bluefy (Safari has no Web Bluetooth). Android: Chrome. Close the official Fardriver app first — the dongle accepts one connection. Keep this page in the foreground while a write is running.</p>
 </section>
-<nav><button data-t="dash">Dash</button><button data-t="prof">Profiles</button><button data-t="set">Setup</button></nav>
-<script src="app.js?v=16"></script></body></html>
+<nav><button type="button" data-t="dash">Dash</button><button type="button" data-t="map">Map</button><button type="button" data-t="set">Setup</button></nav>
+<script src="protocol.js?v=17"></script>
+<script src="app.js?v=17"></script></body></html>
