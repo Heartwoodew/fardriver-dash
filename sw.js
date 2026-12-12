@@ -1,5 +1,5 @@
-// v17: network-first; cache only as offline fallback. Old caches deleted on activate.
-const C='fardash-v17';
+// v18: network-first; cache only as offline fallback. Old caches deleted on activate.
+const C='fardash-v18';
 self.addEventListener('install',e=>{self.skipWaiting()});
 self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==C).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
 self.addEventListener('fetch',e=>{if(e.request.method!=='GET')return;

@@ -1,5 +1,5 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Fardriver Dash</title><link rel="manifest" href="manifest.json"><meta name="theme-color" content="#0b0f14"><link rel="apple-touch-icon" href="icon.svg">
+<title>Fardriver Dash</title><link rel="manifest" href="manifest.json"><meta name="theme-color" content="#0b0f14"><link rel="icon" href="icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="icon.svg">
 <style>
 :root{--bg:#0b0f14;--card:#151c25;--fg:#e8eef5;--mut:#8a97a8;--ok:#3fd07a}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px system-ui,sans-serif;padding:env(safe-area-inset-top) 10px 80px}
@@ -24,10 +24,12 @@ input[type=checkbox]{width:auto;margin-top:2px}
 .diffrow.chg{outline:1px solid #1d5a37}
 #writelog,#rawlog,#testout{white-space:pre-wrap;word-break:break-word}
 </style></head><body>
-<header><h1>⚡ Fardriver Dash <small id="ver" style="font-size:12px;color:#8a97a8">v17</small></h1><span id="status" class="badge">Disconnected</span></header>
+<header><h1>⚡ Fardriver Dash <small id="ver" style="font-size:12px;color:#8a97a8">v18</small></h1><span id="status" class="badge">Disconnected</span></header>
 <div class="banner" role="note">Write path verified on other Fardriver firmware only; backup first.</div>
 <div style="display:flex;gap:8px;margin-bottom:10px"><button class="pri" id="btConnect" style="flex:1">Connect BLE</button><button id="btDemo" style="flex:1">Demo mode</button></div>
 <div id="bleerr" class="err on" style="display:none;margin:0 0 10px"></div>
+<p class="note" id="origmsg"></p>
+<button id="btOrig" type="button" hidden style="width:100%;margin:0 0 10px">Download original backup</button>
 <section id="t-dash" class="tab on">
  <div class="big"><div class="v" id="speed">0</div><div class="u">km/h · <span id="rpm">0</span> rpm · Gear <span id="gear">-</span> <span id="dir"></span></div></div>
  <div class="grid">
@@ -43,7 +45,14 @@ input[type=checkbox]{width:auto;margin-top:2px}
 </section>
 <section id="t-map" class="tab">
  <h2>Base map</h2>
- <p class="note">Conservative map for an ND96850. Apply writes RAM one address at a time and waits for the controller to echo it. Save to flash is a separate button. A power cycle reverts unsaved RAM.</p>
+ <label for="profile">Controller profile</label>
+ <select id="profile">
+  <option value="ND96850">ND96850 — rock crawler (180 A line / 320 A phase, accel 32, decel 48)</option>
+  <option value="ND72450">ND72450 — 72 V (150 A line / 300 A phase starter, 200 A / 450 A hardware)</option>
+  <option value="ND961000">ND961000 — 96 V class (1000 A phase hardware)</option>
+ </select>
+ <p class="warnbox" id="untested" hidden>Write method is not yet tested on the ND72450.</p>
+ <p class="note" id="mapintro">ND96850 rock-crawler map. Apply writes RAM one address at a time and waits for the controller to echo it. Save to flash is a separate button. A power cycle reverts unsaved RAM.</p>
  <p class="note">The old one-pedal preview (FollowConfig 3, regen ×4, nratio) is experimental and is not writable.</p>
  <label for="series">Pack series (required — no default)</label>
  <select id="series">
@@ -72,10 +81,10 @@ input[type=checkbox]{width:auto;margin-top:2px}
 </section>
 <section id="t-set" class="tab">
  <h2>Setup</h2>
- <label>Controller model</label>
+ <label for="model">Controller profile</label>
  <select id="model">
-  <option value="ND96850">ND96850 (96V class, 450A line / 850A phase hardware)</option>
-  <option value="ND72450">ND72450 (≤72V nominal, 450A phase peak)</option>
+  <option value="ND96850">ND96850 — rock crawler (96V class, 450A line / 850A phase hardware)</option>
+  <option value="ND72450">ND72450 — 72V, 200A max line / 450A max phase (write method not yet tested)</option>
   <option value="ND961000">ND961000 (≤96V nominal, 1000A phase peak)</option>
  </select>
  <label>Battery pack (dash voltage warning)</label>
@@ -91,7 +100,7 @@ input[type=checkbox]{width:auto;margin-top:2px}
  <label>RPM factor (motor rpm = raw × factor ÷ pole pairs)</label><input id="rf" type="number" step="0.1" value="4">
  <p class="note">Road speed divides motor rpm by the internal gearbox, the reduction ratio and the diff. Calibrate against GPS. Safety values are yours to enter.</p>
  <h3>Tune backup</h3>
- <div class="warnbox">The controller streams its memory after the hello keep-alive. This page records every CRC-valid block. Apply base map downloads a JSON file of all param blocks before it writes. Screenshot the official app as a second copy.</div>
+ <div class="warnbox">On a real Bluetooth connection, the first time every param block is captured this page saves that original snapshot and downloads fardriver-original-….json, before any write. If the browser blocks the download, tap Download original backup. The snapshot stays in this browser so Restore original can put those settings back. Apply still refuses to write until the controller is connected, a pack series is selected, the four confirmations are ticked, there are no faults, a full backup is captured, and you press Apply again to arm the write.</div>
  <p class="note" id="bkprog">Captured 0 blocks</p>
  <div style="display:flex;gap:8px"><button id="btBkSave" style="flex:1" type="button">Save backup</button><button id="btBkExport" style="flex:1" type="button">Export / Share</button></div>
  <p class="note" id="bkmsg"></p>
@@ -107,5 +116,5 @@ input[type=checkbox]{width:auto;margin-top:2px}
  <p class="note"><b>iPhone:</b> open this page in Bluefy (Safari has no Web Bluetooth). Android: Chrome. Close the official Fardriver app first — the dongle accepts one connection. Keep this page in the foreground while a write is running.</p>
 </section>
 <nav><button type="button" data-t="dash">Dash</button><button type="button" data-t="map">Map</button><button type="button" data-t="set">Setup</button></nav>
-<script src="protocol.js?v=17"></script>
-<script src="app.js?v=17"></script></body></html>
+<script src="protocol.js?v=18"></script>
+<script src="app.js?v=18"></script></body></html>
