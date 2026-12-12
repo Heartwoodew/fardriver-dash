@@ -1,4 +1,4 @@
-/* Fardriver frame builder and base-map planner (v17).
+/* Fardriver frame builder and base-map planner (v18).
    Address writes match trailtune: AA | 0xC0+len+4 | addr | addr | payload | CRC16 lo, hi.
    CRC-16/MODBUS poly 0xA001, init 0x7F3C, over every byte except the last two.
    The length byte for a 2-byte word is 0xC6. Never 0x46.
@@ -73,10 +73,37 @@
   });
 
   const MODELS = Object.freeze({
-    ND72450: { name: 'ND72450', vmax: 90, vmin: 30, ph: 450, line: null, vclass: 72 },
+    ND72450: { name: 'ND72450', vmax: 90, vmin: 30, ph: 450, line: 200, vclass: 72 },
     ND961000: { name: 'ND961000', vmax: 120, vmin: 40, ph: 1000, line: null, vclass: 96 },
     ND96850: { name: 'ND96850', vmax: 120, vmin: 40, ph: 850, line: 450, vclass: 96 }
   });
+
+  // Starter base-map targets. Hardware ceilings live on MODELS.
+  // ND96850 is the rock-crawler map. ND72450 stays under that map and under its own 200 A / 450 A ceiling.
+  const TARGETS = Object.freeze({
+    ND96850: Object.freeze({
+      lineA: 180, phaseA: 320, ratedV: 720, ratedW: 12000, maxRpm: 6500,
+      lowRpm: 2600, revRpm: 900, midRpm: 4550, accel: 32, decel: 48,
+      stopBack: 20, maxBack: 28, tested: true
+    }),
+    ND72450: Object.freeze({
+      lineA: 150, phaseA: 300, ratedV: 720, ratedW: 12000, maxRpm: 6500,
+      lowRpm: 2600, revRpm: 900, midRpm: 4550, accel: 20, decel: 30,
+      stopBack: 12, maxBack: 16, tested: false
+    })
+  });
+
+  function profileOf(modelKey) {
+    const model = MODELS[modelKey] || null;
+    const targets = TARGETS[modelKey] || TARGETS.ND96850;
+    return Object.assign({}, targets, {
+      key: model ? modelKey : 'ND96850',
+      name: model ? model.name : String(modelKey || 'ND96850'),
+      lineMax: model && model.line != null ? model.line : null,
+      phaseMax: model ? model.ph : null,
+      tested: targets.tested !== false
+    });
+  }
 
   function crc16(bytes, n) {
     let c = 0x7F3C;
@@ -284,6 +311,7 @@
     const errors = [];
     const notes = [];
     const model = MODELS[cfg && cfg.model];
+    const profile = profileOf(cfg && cfg.model);
     if (!model) errors.push('Unknown controller model.');
     const series = SERIES[cfg && cfg.series];
     if (!series) errors.push('Choose a pack series.');
@@ -299,31 +327,37 @@
     let lineRaw = null;
     let phaseRaw = null;
     if (bms > 0) {
-      let lineA = 180;
+      let lineA = profile.lineA;
       const bmsCap = 0.9 * bms;
       if (bmsCap < lineA) lineA = bmsCap;
-      if (model && model.line != null && model.line < lineA) lineA = model.line;
+      if (profile.lineMax != null && profile.lineMax < lineA) lineA = profile.lineMax;
       lineRaw = rawTimes4(lineA);
-      if (lineA + 1e-6 < 180) notes.push('Line current clamped from 180 A to ' + (lineRaw / 4) + ' A (0.9× BMS' + (model && model.line ? ' and the ' + model.line + ' A hardware line rating' : '') + ').');
+      if (lineRaw / 4 > profile.lineA + 1e-6) errors.push('Line current exceeds the profile safe limit.');
+      if (profile.lineMax != null && lineRaw / 4 > profile.lineMax + 1e-6) errors.push('Line current exceeds the controller line rating.');
+      if (lineA + 1e-6 < profile.lineA) notes.push('Line current clamped from ' + profile.lineA + ' A to ' + (lineRaw / 4) + ' A (0.9× BMS' + (profile.lineMax != null ? ' and the ' + profile.lineMax + ' A hardware line rating' : '') + ').');
     }
     if (phmax > 0) {
-      let phaseA = 320;
+      let phaseA = profile.phaseA;
       if (phmax < phaseA) phaseA = phmax;
-      if (model && model.ph < phaseA) phaseA = model.ph;
+      if (profile.phaseMax != null && profile.phaseMax < phaseA) phaseA = profile.phaseMax;
       phaseRaw = rawTimes4(phaseA);
-      if (phaseA + 1e-6 < 320) notes.push('Phase current clamped from 320 A to ' + (phaseRaw / 4) + ' A (motor safe max' + (model ? ' and the ' + model.ph + ' A phase rating' : '') + ').');
+      if (phaseRaw / 4 > profile.phaseA + 1e-6) errors.push('Phase current exceeds the profile safe limit.');
+      if (profile.phaseMax != null && phaseRaw / 4 > profile.phaseMax + 1e-6) errors.push('Phase current exceeds the controller phase rating.');
+      if (phaseA + 1e-6 < profile.phaseA) notes.push('Phase current clamped from ' + profile.phaseA + ' A to ' + (phaseRaw / 4) + ' A (motor safe max' + (profile.phaseMax != null ? ' and the ' + profile.phaseMax + ' A phase rating' : '') + ').');
     }
     let stopBack = null;
     let maxBack = null;
     if (bmschg >= 0) {
       const cap = Math.max(0, Math.floor(bmschg - 2 + 1e-9));
-      stopBack = Math.min(20, cap);
-      maxBack = Math.min(28, cap);
+      stopBack = Math.min(profile.stopBack, cap);
+      maxBack = Math.min(profile.maxBack, cap);
       if (stopBack > maxBack) stopBack = maxBack;
-      if (stopBack < 20 || maxBack < 28) notes.push('Regen clamped to ' + stopBack + ' / ' + maxBack + ' A because the BMS charge limit minus 2 A is ' + cap + ' A.');
+      if (stopBack > profile.stopBack || maxBack > profile.maxBack) errors.push('Regen exceeds the profile safe limit.');
+      if (stopBack < profile.stopBack || maxBack < profile.maxBack) notes.push('Regen clamped to ' + stopBack + ' / ' + maxBack + ' A because the BMS charge limit minus 2 A is ' + cap + ' A.');
     }
     if (series) notes.push('Low-voltage cutoff ' + series.volts.toFixed(1) + ' V (' + series.name + '), taper +8 V.');
     if (model && cfg.model !== 'ND96850') notes.push('Selected model is ' + model.name + ', not ND96850. Hardware clamps follow the selected model.');
+    if (profile.tested === false) notes.push('Write method is not yet tested on the ' + profile.name + '.');
 
     function cur(addr) {
       if (!readWord) return null;
@@ -337,20 +371,20 @@
     const targets = {
       0x0B: current[0x0B] == null ? null : withBits(current[0x0B], 13, 2, 3),
       0x14: current[0x14] == null || !Number.isInteger(pp) ? null : withLo(current[0x14], pp),
-      0x15: 6500,
-      0x16: 12000,
-      0x17: 720,
+      0x15: profile.maxRpm,
+      0x16: profile.ratedW,
+      0x17: profile.ratedV,
       0x19: lineRaw,
       0x1A: current[0x1A] == null ? null : withBits(withBits(current[0x1A], 0, 2, 2), 2, 2, 0),
       0x1F: series ? series.lvp : null,
       0x26: lineRaw,
       0x27: phaseRaw,
-      0x28: 2600,
-      0x29: 900,
-      0x2A: 4550,
-      0x2B: 48,
+      0x28: profile.lowRpm,
+      0x29: profile.revRpm,
+      0x2A: profile.midRpm,
+      0x2B: profile.decel,
       0x2D: phaseRaw,
-      0x2F: 32,
+      0x2F: profile.accel,
       0x30: stopBack,
       0x31: maxBack,
       0x32: 64 | (90 << 8),
@@ -415,13 +449,24 @@
     }
     return Object.assign({
       app: 'Fardriver Dash',
-      version: 'v17',
+      version: 'v18',
       created: new Date().toISOString(),
       status: 'Full param-block backup. Unsaved RAM writes revert on power cycle.',
       coverage: Object.keys(blocks).length + '/' + PARAM_BLOCKS.length,
       blocks: blocks,
       baseMapBefore: baseMapBefore
     }, meta || {});
+  }
+
+  function originalFilename(date) {
+    const d = date instanceof Date && !isNaN(date.getTime()) ? date : new Date();
+    return 'fardriver-original-' + d.toISOString().slice(0, 19).replace(/:/g, '-') + '.json';
+  }
+
+  function shouldCaptureOriginal(state) {
+    if (!state || typeof state !== 'object') return false;
+    if (!state.connected || state.demo || state.done || state.wrote || !state.ready) return false;
+    return true;
   }
 
   function parseAddr(k) {
@@ -505,6 +550,19 @@
   if (toHex(HELLO) !== HELLO_HEX) throw new Error('Hello frame mismatch');
   if (toHex(wordFrame(0x2F, 0x0041)) !== EXAMPLE_HEX) throw new Error('Verified word frame mismatch');
   if (toHex(saveCommandFrame()) !== SAVE_HEX) throw new Error('Save command mismatch');
+  if (TARGETS.ND72450.lineA > MODELS.ND72450.line || TARGETS.ND72450.phaseA > MODELS.ND72450.ph) {
+    throw new Error('ND72450 starter exceeds hardware');
+  }
+  if (TARGETS.ND72450.lineA >= TARGETS.ND96850.lineA || TARGETS.ND72450.phaseA >= TARGETS.ND96850.phaseA) {
+    throw new Error('ND72450 starter must stay below the ND96850 map');
+  }
+  if (TARGETS.ND72450.stopBack > TARGETS.ND96850.stopBack || TARGETS.ND72450.maxBack > TARGETS.ND96850.maxBack) {
+    throw new Error('ND72450 regen exceeds the ND96850 map');
+  }
+  if (TARGETS.ND72450.accel > TARGETS.ND96850.accel || TARGETS.ND72450.decel > TARGETS.ND96850.decel) {
+    throw new Error('ND72450 ramps exceed the ND96850 map');
+  }
+  if (MODELS.ND72450.line !== 200 || MODELS.ND72450.ph !== 450) throw new Error('ND72450 hardware rating mismatch');
 
   const FD = {
     ADDR: ADDR,
@@ -516,6 +574,7 @@
     NAMES: NAMES,
     SERIES: SERIES,
     MODELS: MODELS,
+    TARGETS: TARGETS,
     HELLO: HELLO,
     HELLO_HEX: HELLO_HEX,
     SAVE_HEX: SAVE_HEX,
@@ -539,8 +598,11 @@
     neededReady: neededReady,
     backupReady: backupReady,
     formatWord: formatWord,
+    profileOf: profileOf,
     buildBaseMap: buildBaseMap,
     backupObject: backupObject,
+    originalFilename: originalFilename,
+    shouldCaptureOriginal: shouldCaptureOriginal,
     wordsFromBackup: wordsFromBackup,
     buildRestore: buildRestore,
     readbackChecks: readbackChecks,

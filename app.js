@@ -1,4 +1,4 @@
-const APP_VER='v17';
+const APP_VER='v18';
 // Fardriver Dash. Keep-alive is only the hello frame. Every other write goes through FD.takeWrite.
 const $=id=>document.getElementById(id);
 const FAULTS=[
@@ -14,6 +14,7 @@ const session={active:false,allow:null,expectHex:null};
 let writeChar=null,writeMethod=null,writeChain=Promise.resolve();
 let connected=false,bleBusy=false,helloIv=null,transportNote='';
 let busy=false,ramVerified=false,applied=null,lastBackup=null,armedKey=null,armedRestore=null,armedSave=false;
+let originalBackup=null,originalCaptured=false,wroteThisConn=false,demoUsed=false;
 const rawLog=[];
 const UUID={
  FFF0:'0000fff0-0000-1000-8000-00805f9b34fb',
@@ -40,7 +41,21 @@ function mapCfg(c){return{model:c.model,series:c.series,polePairs:c.pp,bms:c.bms
  const s=localStorage['fd_'+k];if(s!=null&&$(k))$(k).value=s;
  $(k).onchange=()=>{localStorage['fd_'+k]=$(k).value;disarm();renderMap()};
 });
+function syncProfileSelect(){
+ const m=$('model').value;
+ if($('profile')&&$('profile').value!==m)$('profile').value=m;
+ if($('untested'))$('untested').hidden=m!=='ND72450';
+}
+const onModel=$('model').onchange;
+$('model').onchange=()=>{onModel();syncProfileSelect()};
+if($('profile'))$('profile').onchange=()=>{
+ $('model').value=$('profile').value;
+ localStorage.fd_model=$('model').value;
+ disarm();
+ renderMap();
+};
 
+function clearCap(){Object.keys(CAP).forEach(k=>{delete CAP[k]});demoUsed=false}
 function trimLog(){if(rawLog.length>80)rawLog.splice(0,rawLog.length-80);const el=$('rawlog');if(el)el.textContent=rawLog.join('\n')}
 function log(line){const el=$('writelog');const lines=(el.textContent?el.textContent+'\n':'')+line;el.textContent=lines.split('\n').slice(-80).join('\n');el.scrollTop=el.scrollHeight}
 function mapErr(msg){const b=$('maperr');if(!msg){b.style.display='none';b.textContent='';return}b.style.display='block';b.textContent=msg}
@@ -55,12 +70,12 @@ function latestWord(addr){const b=FD.blockOf(addr);const c=b==null?null:CAP[b];i
 function targetsMatch(){if(!applied)return false;return FD.BASE_ADDRS.every(a=>latestWord(a)===applied[a])}
 function applyLabels(){
  $('btApply').textContent=armedKey?'Write base map to RAM':'Apply base map';
- $('btRestore').textContent=armedRestore?'Write restore to RAM':'Restore backup';
+ $('btRestore').textContent=armedRestore?'Write restore to RAM':(originalBackup?'Restore original':'Restore backup');
  $('btSave').textContent=armedSave?'Confirm save to flash':'Save to flash';
 }
 function updateButtons(){
  $('btApply').disabled=busy;
- $('btRestore').disabled=busy||!lastBackup;
+ $('btRestore').disabled=busy||!(originalBackup||lastBackup);
  $('btSave').disabled=busy||!(ramVerified&&targetsMatch());
  applyLabels();
 }
@@ -73,6 +88,7 @@ function remember(addr,id,frame,data){
  const prev=CAP[addr];
  CAP[addr]=FD.nextCapture(prev,words,{id:id,hex:FD.toHex(frame),gen:(prev&&prev.gen||0)+1});
  capGen++;
+ captureOriginal();
 }
 function parse(p){
  const id=p[1]&0x7F;if(id>=FD.ADDR.length)return;
@@ -115,7 +131,7 @@ function demoTick(){t+=0.1;const c=cfg();const pv=PACK[c.pack]||PACK[72];const t
  feed(frame(0xD6,[0,0,0,0,0,0,0,0,0,0,38+Math.round(thr*10),0]));
  feed(frame(0xF4,[55+Math.round(thr*20),0,0,72]));}
 $('btDemo').onclick=()=>{if(demo){clearInterval(demo);demo=null;$('status').textContent=connected?($('status').dataset.name||'Connected'):'Disconnected';$('status').className=connected?'badge ok':'badge';$('btDemo').textContent='Demo mode';return}
- demo=setInterval(demoTick,100);if(!connected){$('status').textContent='DEMO';$('status').className='badge demo'}$('btDemo').textContent='Stop demo'};
+ demoUsed=true;demo=setInterval(demoTick,100);if(!connected){$('status').textContent='DEMO';$('status').className='badge demo'}$('btDemo').textContent='Stop demo'};
 
 const CB={0:'unknown CoreBluetooth error',1:'invalid parameters',2:'operation cancelled / no device selected (or invalid handle)',3:'device not connected',5:'operation cancelled',6:'connection timed out',7:'device disconnected',8:'UUID not allowed',10:'connection failed',11:'connection limit reached (dongle busy?)',13:'operation not supported',14:'pairing removed',15:'encryption timed out'};
 function bleErr(e){const raw={type:typeof e,name:e&&e.name,message:e&&e.message,code:e&&e.code,str:String(e)};try{raw.json=JSON.stringify(e)}catch(_){}
@@ -192,6 +208,7 @@ function stopLink(reason){
  if(helloIv)clearInterval(helloIv);helloIv=null;
  session.active=false;session.allow=null;session.expectHex=null;
  ramVerified=false;applied=null;armedKey=null;armedSave=false;bleBusy=false;
+ originalCaptured=false;wroteThisConn=false;
  if(window.__bleIv)clearInterval(window.__bleIv);
  $('btConnect').textContent='Connect BLE';
  $('btSave').disabled=true;
@@ -216,6 +233,7 @@ async function findWriter(gatt){
 
 $('btConnect').onclick=async()=>{
  if(bleBusy||connected)return;bleBusy=true;
+ originalCaptured=false;wroteThisConn=false;
  if(!navigator.bluetooth){bleErr('Web Bluetooth is not available. iPhone: open this page in Bluefy. Android: use Chrome.');bleBusy=false;return}
  $('bleerr').style.display='none';
  try{
@@ -228,6 +246,7 @@ $('btConnect').onclick=async()=>{
   try{dev=await navigator.bluetooth.requestDevice(opts)}catch(e){let av=null;try{av=navigator.bluetooth.getAvailability?await navigator.bluetooth.getAvailability():null}catch(_){}
    if(av===false)throw new Error('Bluetooth is off or unavailable.');throw e}
   if(demo){clearInterval(demo);demo=null;$('btDemo').textContent='Demo mode'}
+  clearCap();
   $('status').textContent='Connecting…';const g=await dev.gatt.connect();
   const writer=await findWriter(g);
   if(writer){writeChar=writer.ch;writeMethod=writer.method;transportNote=writer.note+' '+writer.method}
@@ -245,6 +264,7 @@ $('btConnect').onclick=async()=>{
     try{await c.startNotifications();subs.push(rec)}catch(e){rawLog.push(c.uuid.slice(4,8)+': subscribe failed '+e.message)}}}
   if(!subs.length)throw new Error('No notify characteristic found. Looked for FFF0, FFE0 and FD00.');
   connected=true;bleBusy=true;
+  captureOriginal();
   $('status').dataset.name=dev.name||'Connected';
   $('status').textContent=dev.name||'Connected';$('status').className='badge ok';
   $('btConnect').textContent='Connected';
@@ -270,6 +290,7 @@ async function waitReadback(step,timeout){
  }
 }
 async function writeSteps(entries,allow){
+ wroteThisConn=true;
  session.allow=allow;session.active=true;session.expectHex=null;
  try{
   for(let i=0;i<entries.length;i++){
@@ -343,6 +364,28 @@ async function deliverJson(obj,filename,opts){
  anchorDownload(file);
  return'downloaded';
 }
+function showOriginalUi(msg){
+ if($('origmsg')&&msg)$('origmsg').textContent=msg;
+ if($('btOrig'))$('btOrig').hidden=!originalBackup;
+}
+function captureOriginal(){
+ if(!FD.shouldCaptureOriginal({connected:connected,demo:!!demo||demoUsed,ready:FD.backupReady(CAP).ok,done:originalCaptured,wrote:wroteThisConn}))return;
+ originalCaptured=true;
+ let obj;
+ try{obj=liveBackup()}catch(e){originalCaptured=false;rawLog.push('original backup failed '+((e&&e.message)||e));trimLog();return}
+ obj.role='original';
+ obj.status='Original controller settings captured on connect, before any write.';
+ const filename=FD.originalFilename(new Date());
+ obj.downloadName=filename;
+ originalBackup=obj;
+ try{localStorage.fd_original=JSON.stringify(obj)}catch(e){}
+ let blocked=false;
+ try{anchorDownload(new File([JSON.stringify(obj,null,1)],filename,{type:'application/json'}))}catch(e){blocked=true}
+ const msg=blocked
+  ?'Original controller settings saved in this browser ('+obj.coverage+'). Automatic download was blocked. Tap Download original backup.'
+  :'Original controller settings saved in this browser ('+obj.coverage+'). Download started as '+filename+'. If the file did not appear, tap Download original backup.';
+ showOriginalUi(msg);log(msg);updateButtons();
+}
 
 $('btApply').onclick=async()=>{
  if(busy)return;
@@ -377,9 +420,10 @@ $('btApply').onclick=async()=>{
 $('btRestore').onclick=async()=>{
  if(busy)return;
  mapErr('');
- if(!lastBackup){mapErr('No backup is stored in this browser yet.');return}
+ const src=originalBackup||lastBackup;
+ if(!src){mapErr('No original backup is stored in this browser yet.');return}
  const why=gates();if(why){mapErr(why);return}
- const before=FD.wordsFromBackup(lastBackup);
+ const before=FD.wordsFromBackup(src);
  const plan=FD.buildRestore(before);
  if(!plan.ok){mapErr(plan.errors.join(' '));return}
  const key=plan.entries.map(e=>e.addr.toString(16)+':'+e.word).join(',');
@@ -399,7 +443,9 @@ $('btRestore').onclick=async()=>{
    return;
   }
   armedRestore=key;armedKey=null;armedSave=false;
-  const hint='Restore is armed for '+plan.entries.length+' base-map addresses from the saved backup. Press Restore backup again to write them to RAM.';
+  const hint=src===originalBackup
+   ?'Restore is armed for '+plan.entries.length+' base-map addresses from the original controller snapshot. Press Restore original again to write them to RAM.'
+   :'Restore is armed for '+plan.entries.length+' base-map addresses from the saved backup. Press Restore backup again to write them to RAM.';
   $('applyhint').textContent=hint;log(hint);
  }catch(e){
   if(started){ramVerified=false;applied=null}
@@ -424,6 +470,7 @@ $('btSave').onclick=async()=>{
    $('applyhint').textContent=hint;log(hint);return;
   }
   armedSave=false;$('applyhint').textContent='';
+  wroteThisConn=true;
   if(!targetsMatch())throw new Error('RAM changed. Flash command was not sent.');
   session.allow='save';session.active=true;session.expectHex=null;
   const stamp=FD.saveStampFrame(new Date());
@@ -459,11 +506,21 @@ $('btSave').onclick=async()=>{
  }finally{session.active=false;session.allow=null;session.expectHex=null;busy=false;updateButtons()}
 };
 
+function profileBlurb(model){
+ const p=FD.profileOf(model);
+ const tail=' Apply writes RAM one address at a time and waits for the controller to echo it. Save to flash is a separate button. A power cycle reverts unsaved RAM.';
+ if(model==='ND72450')return 'ND72450 starter map: '+p.lineA+' A line, '+p.phaseA+' A phase, '+(p.ratedV/10).toFixed(1)+' V rated, accel '+p.accel+', decel '+p.decel+', brake-only regen '+p.stopBack+'/'+p.maxBack+' A, hill hold off. Hardware ceiling '+p.lineMax+' A line / '+p.phaseMax+' A phase. Write method is not yet tested on the ND72450.'+tail;
+ if(model==='ND96850')return 'ND96850 rock-crawler map: QS165 60H, 5 pole pairs, '+p.lineA+' A line, '+p.phaseA+' A phase, '+(p.ratedV/10).toFixed(1)+' V rated, '+p.maxRpm+' rpm max, line throttle, accel '+p.accel+', decel '+p.decel+', brake-only regen '+p.stopBack+'/'+p.maxBack+' A, hill hold off. Setup defaults are 6.5:1 reduction, 3.909 diff, and 32 in / 2.55 m tyres.'+tail;
+ return 'Model '+model+'. Hardware clamps follow the selected model.'+tail;
+}
 function renderMap(){
  const c=cfg();
+ syncProfileSelect();
  const plan=FD.buildBaseMap(mapCfg(c),readStable,{requireReady:false});
+ const prof=FD.profileOf(c.model);
  const need=FD.neededReady(CAP),full=FD.backupReady(CAP);
- $('mapsum').textContent='Model '+c.model+' · pole pairs '+c.pp+' · BMS '+c.bms+' A · charge '+c.chg+' A · motor phase max '+c.ph+' A. Edit limits in Setup.';
+ if($('mapintro'))$('mapintro').textContent=profileBlurb(c.model);
+ $('mapsum').textContent='Profile '+c.model+' · line '+prof.lineA+' A · phase '+prof.phaseA+' A · pole pairs '+c.pp+' · BMS '+c.bms+' A · charge '+c.chg+' A · motor phase max '+c.ph+' A. Edit limits in Setup.';
  $('mapnotes').textContent=plan.notes.concat(plan.errors).join(' ');
  let rows='';
  plan.entries.forEach(e=>{
@@ -480,7 +537,7 @@ function renderBk(){
  const n=FD.PARAM_BLOCKS.filter(a=>CAP[a]).length;
  $('bkprog').textContent='Captured '+n+'/'+FD.PARAM_BLOCKS.length+' param blocks'+(n===FD.PARAM_BLOCKS.length?' · complete':' — keep connected until the count stops climbing');
 }
-setInterval(()=>{renderBk();renderMap();updateButtons()},500);
+setInterval(()=>{captureOriginal();renderBk();renderMap();updateButtons()},500);
 renderMap();
 
 function rememberBackup(obj){lastBackup=obj;try{localStorage.fd_full_backup=JSON.stringify(obj)}catch(e){}try{localStorage.fd_tune=JSON.stringify(obj)}catch(e){}updateButtons()}
@@ -493,9 +550,20 @@ $('btBkExport').onclick=async()=>{
  if(navigator.canShare&&navigator.canShare({files}))try{await navigator.share({files,title:name});return}catch(e){}
  files.forEach(anchorDownload);
 };
+if($('btOrig'))$('btOrig').onclick=async()=>{
+ if(!originalBackup)return;
+ const name=originalBackup.downloadName||FD.originalFilename(new Date(originalBackup.created));
+ try{
+  const how=await deliverJson(originalBackup,name,{persist:false});
+  showOriginalUi('Original backup '+how+'. The snapshot stays saved in this browser.');
+ }catch(e){
+  try{anchorDownload(new File([JSON.stringify(originalBackup,null,1)],name,{type:'application/json'}))}catch(_){}
+  showOriginalUi('Original snapshot is saved in this browser. Tap Download original backup to try the file again.');
+ }
+};
 
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('.tab').forEach(x=>x.classList.remove('on'));$('t-'+b.dataset.t).classList.add('on')});
-if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js?v=17').catch(()=>{});
+if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js?v=18').catch(()=>{});
 $('ver').textContent=APP_VER;
 $('bleflt').checked=localStorage.fd_bleflt==='1';
 $('bleflt').onchange=()=>localStorage.fd_bleflt=$('bleflt').checked?'1':'0';
@@ -506,7 +574,9 @@ $('btTest').onclick=()=>{const out=$('testout');const logl=s=>{out.textContent+=
  p.then(d=>{logl('requestDevice OK → name="'+d.name+'" id='+d.id+' gatt='+!!d.gatt);try{d.gatt&&d.gatt.connected&&d.gatt.disconnect()}catch(_){}}).catch(e=>{const raw={type:typeof e,name:e&&e.name,message:e&&e.message,code:e&&e.code,str:String(e)};try{raw.json=JSON.stringify(e)}catch(_){}logl('requestDevice ERROR: '+JSON.stringify(raw))})
  .finally(async()=>{try{logl('getAvailability: '+(navigator.bluetooth.getAvailability?await navigator.bluetooth.getAvailability():'n/a'))}catch(e){logl('getAvailability ERROR: '+e)}});};
 $('btReset').onclick=async()=>{try{for(const r of await navigator.serviceWorker.getRegistrations())await r.unregister();for(const k of await caches.keys())await caches.delete(k)}catch(e){}location.replace(location.pathname+'?v='+Date.now())};
+try{if(localStorage.fd_original)originalBackup=JSON.parse(localStorage.fd_original)}catch(e){originalBackup=null}
 try{if(localStorage.fd_full_backup)lastBackup=JSON.parse(localStorage.fd_full_backup);else if(localStorage.fd_tune)lastBackup=JSON.parse(localStorage.fd_tune)}catch(e){lastBackup=null}
+if(originalBackup)showOriginalUi('Original controller snapshot is saved in this browser. Tap Download original backup if you need the file again.');
 updateButtons();
 if(location.hash.includes('demo'))$('btDemo').click();
 if(location.hash.includes('prof')||location.hash.includes('map'))document.querySelector('nav button[data-t=map]').click();

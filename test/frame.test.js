@@ -170,7 +170,8 @@ FD.PARAM_BLOCKS.forEach((b, i) => {
 });
 check(FD.backupReady(caps).ok && FD.neededReady(caps).ok, 'full capture is ready');
 const backup = JSON.parse(JSON.stringify(FD.backupObject(caps, { device: 'test' })));
-check(backup.version === 'v17' && backup.coverage === FD.PARAM_BLOCKS.length + '/' + FD.PARAM_BLOCKS.length, 'backup coverage');
+check(FD.PARAM_BLOCKS.length === 31, '31 param blocks');
+check(backup.version === 'v18' && backup.coverage === '31/31', 'backup coverage');
 const restored = FD.wordsFromBackup(backup);
 FD.BASE_ADDRS.forEach(addr => check(restored[addr] === caps[FD.blockOf(addr)].words[addr - FD.blockOf(addr)], 'backup word ' + addr));
 const restorePlan = FD.buildRestore(restored);
@@ -189,10 +190,128 @@ const root = path.join(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
 const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
-check(html.includes('app.js?v=17') && html.includes('protocol.js?v=17'), 'html cache version');
-check(sw.includes("fardash-v17"), 'service worker cache');
-check(app.includes("APP_VER='v17'") && app.includes('sw.js?v=17'), 'app version');
+check(html.includes('app.js?v=18') && html.includes('protocol.js?v=18'), 'html cache version');
+check(sw.includes("fardash-v18") && !sw.includes('fardash-v17'), 'service worker cache');
+check(app.includes("APP_VER='v18'") && app.includes('sw.js?v=18') && !app.includes("APP_VER='v17'"), 'app version');
 check(html.includes('Write path verified on other Fardriver firmware only; backup first.'), 'banner');
-check(app.includes('ND96850') || html.includes('ND96850'), 'ND96850 is in the app');
+check(app.includes('ND96850') && html.includes('ND96850'), 'ND96850 is in the app');
+check(html.includes('id="profile"') && html.includes('value="ND72450"') && html.includes('value="ND96850"'), 'profile selector');
+check(html.includes('Write method is not yet tested on the ND72450.'), 'ND72450 untested note');
+check(html.includes('rel="icon"') && html.includes('href="icon.svg"'), 'svg favicon link');
+check(html.includes('id="btOrig"') && html.includes('Download original backup'), 'original download button');
+check(clamped.notes.some(s => s.indexOf('from 180 A') >= 0), 'ND96850 line clamp note');
+check(clamped.notes.some(s => s.indexOf('from 320 A') >= 0), 'ND96850 phase clamp note');
+check(!plan.notes.some(s => /not yet tested/.test(s)), 'ND96850 map stays the tested profile');
+
+const p96 = FD.profileOf('ND96850');
+const p72 = FD.profileOf('ND72450');
+const p1000 = FD.profileOf('ND961000');
+check(p96.lineA === 180 && p96.phaseA === 320 && p96.accel === 32 && p96.decel === 48 && p96.stopBack === 20 && p96.maxBack === 28, 'ND96850 starter');
+check(p96.lineMax === 450 && p96.phaseMax === 850 && p96.tested === true && p96.ratedV === 720 && p96.maxRpm === 6500, 'ND96850 hardware');
+check(p72.lineA === 150 && p72.phaseA === 300 && p72.accel === 20 && p72.decel === 30 && p72.stopBack === 12 && p72.maxBack === 16, 'ND72450 starter');
+check(p72.lineMax === 200 && p72.phaseMax === 450 && p72.tested === false && p72.ratedV === 720, 'ND72450 hardware ceiling');
+check(p72.lineA < p96.lineA && p72.phaseA < p96.phaseA && p72.stopBack < p96.stopBack && p72.maxBack < p96.maxBack, 'ND72450 currents stay under the crawler map');
+check(p1000.lineA === 180 && p1000.phaseA === 320 && p1000.lineMax == null && p1000.phaseMax === 1000, 'ND961000 keeps the crawler targets');
+
+const nd72cfg = { model: 'ND72450', series: '20S-NMC', polePairs: 5, bms: 200, bmschg: 30, phmax: 400 };
+const nd72 = FD.buildBaseMap(nd72cfg, () => base, { requireReady: true });
+check(nd72.ok, 'ND72450 map builds: ' + nd72.errors.join('; '));
+check(nd72.notes.some(s => /not yet tested on the ND72450/.test(s)), 'ND72450 plan notes the untested write');
+const by72 = {};
+nd72.entries.forEach(e => { by72[e.addr] = e; });
+check(by72[0x19].word === 600 && by72[0x26].word === 600, 'ND72450 line is 150 A');
+check(by72[0x2D].word === 1200 && by72[0x27].word === 1200, 'ND72450 phase is 300 A');
+check(by72[0x17].word === 720, 'ND72450 rated voltage is 72 V');
+check(by72[0x2F].word === 20 && by72[0x2B].word === 30, 'ND72450 conservative accel and decel');
+check(by72[0x30].word === 12 && by72[0x31].word === 16, 'ND72450 brake-only regen');
+check(by72[0x0B].word === withBits(base, 13, 2, 3), 'ND72450 hill hold off');
+check(by72[0x1A].word === withBits(withBits(base, 0, 2, 2), 2, 2, 0), 'ND72450 line throttle');
+check(by72[0x14].word === ((base & 0xFF00) | 5), 'ND72450 pole pairs keep the high byte');
+check(by72[0x15].word === 6500 && by72[0x28].word === 2600 && by72[0x2A].word === 4550 && by72[0x29].word === 900, 'ND72450 gear speeds');
+check(by72[0x1F].word === 620, 'ND72450 20S cutoff');
+['20S-NMC', '21S-NMC', '23S-LFP', '24S-LFP'].forEach(series => {
+  const expect = { '20S-NMC': 620, '21S-NMC': 651, '23S-LFP': 690, '24S-LFP': 720 }[series];
+  ['ND96850', 'ND72450'].forEach(model => {
+    const built = FD.buildBaseMap(Object.assign({}, nd72cfg, { model: model, series: series }), () => base, { requireReady: true });
+    check(built.ok && built.entries.find(e => e.addr === 0x1F).word === expect, model + ' ' + series + ' cutoff');
+  });
+});
+const sameAddrs = [0x0B, 0x14, 0x15, 0x16, 0x17, 0x1A, 0x1F, 0x28, 0x29, 0x2A, 0x32, 0x33, 0xBE];
+sameAddrs.forEach(addr => check(by72[addr].word === by[addr].word, 'shared word ' + addr.toString(16)));
+nd72.entries.forEach(e => {
+  check(e.frame && e.frame[1] === 0xC6 && FD.classify(e.frame).type === 'word', 'ND72450 frame ' + e.label);
+  check(!FD.denied(e.addr) && e.addr !== 0xA0 && e.addr !== 0x0C && e.addr !== 0x25, 'ND72450 entry is allowlisted');
+});
+
+const pushed = FD.buildBaseMap({ model: 'ND72450', series: '24S-LFP', polePairs: 5, bms: 450, bmschg: 80, phmax: 850 }, () => base, { requireReady: true });
+check(pushed.ok, 'ND72450 map builds when BMS values are above its starter');
+check(pushed.entries.find(e => e.addr === 0x19).word === 600, '450 A BMS does not push 180 A onto the ND72450');
+check(pushed.entries.find(e => e.addr === 0x2D).word === 1200, '850 A phase setting does not push 320 A onto the ND72450');
+check(pushed.entries.find(e => e.addr === 0x30).word === 12 && pushed.entries.find(e => e.addr === 0x31).word === 16, 'high charge limit keeps ND72450 regen');
+check(pushed.entries.find(e => e.addr === 0x1F).word === 720, 'ND72450 24S cutoff');
+const hot = FD.buildBaseMap({ model: 'ND72450', series: '21S-NMC', polePairs: 5, bms: 5000, bmschg: 500, phmax: 5000 }, () => base, { requireReady: true });
+check(hot.ok && hot.entries.find(e => e.addr === 0x19).word <= 200 * 4 && hot.entries.find(e => e.addr === 0x2D).word <= 450 * 4, 'ND72450 stays inside 200 A / 450 A');
+check(hot.entries.find(e => e.addr === 0x19).word === 600 && hot.entries.find(e => e.addr === 0x2D).word === 1200, 'starter cap holds when BMS is unbounded');
+const low72 = FD.buildBaseMap({ model: 'ND72450', series: '23S-LFP', polePairs: 5, bms: 100, bmschg: 10, phmax: 100 }, () => base, { requireReady: true });
+check(low72.ok && low72.entries.find(e => e.addr === 0x19).word === 360, 'ND72450 line follows 0.9× BMS when lower');
+check(low72.entries.find(e => e.addr === 0x2D).word === 400, 'ND72450 phase follows the motor cap when lower');
+check(low72.entries.find(e => e.addr === 0x30).word === 8 && low72.entries.find(e => e.addr === 0x31).word === 8, 'ND72450 regen follows charge limit minus 2');
+check(low72.entries.find(e => e.addr === 0x1F).word === 690, 'ND72450 23S cutoff');
+
+const nd1000 = FD.buildBaseMap(Object.assign({}, cfg, { model: 'ND961000' }), () => base, { requireReady: true });
+check(nd1000.ok && nd1000.entries.find(e => e.addr === 0x19).word === 720 && nd1000.entries.find(e => e.addr === 0x2D).word === 1280, 'ND961000 map unchanged');
+
+[[0x08, 0x08], [0x0C, 0x0C], [0x25, 0x25], [0x84, 0x85], [0x88, 0x9B], [0xAB, 0xB1], [0xD1, 0xD1]].forEach(([lo, hi]) => {
+  for (let addr = lo; addr <= hi; addr++) {
+    check(FD.denied(addr), 'denied ' + addr.toString(16));
+    assert.throws(() => FD.addrFrame(addr, [0x11, 0x22]), /not writable|never-write/);
+  }
+});
+check(FD.BASE_ADDRS.every(a => !FD.denied(a) && a !== 0x0C && a !== 0x25 && a !== 0xA0), 'allowlist stays off the never-write list');
+function fromHex(hex) {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.substr(i * 2, 2), 16);
+  return out;
+}
+check(FD.classify(Uint8Array.from([0xAA, 0xC6, 0xA0, 0xA0, 0x88, 0x08, 0xC5, 0x09])) == null, 'factory reset does not classify');
+check(FD.classify(fromHex(bodyCrc([0xAA, 0xC6, 0x85, 0x85, 0x10, 0x00]))) == null, 'temperature limit is not a word write');
+check(FD.classify(fromHex(bodyCrc([0xAA, 0xC6, 0x92, 0x92, 0x00, 0x00]))) == null, 'regen curve is not a word write');
+check(FD.classify(fromHex(bodyCrc([0xAA, 0xC6, 0xAB, 0xAB, 0x34, 0x14]))) == null, 'PIN frame is not a word write');
+
+check(FD.originalFilename(new Date('2026-12-12T06:41:00Z')) === 'fardriver-original-2026-12-12T06-41-00.json', 'original filename');
+check(/^fardriver-original-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.json$/.test(FD.originalFilename(new Date())), 'original filename shape');
+const readyState = { connected: true, demo: false, ready: true, done: false, wrote: false };
+check(FD.shouldCaptureOriginal(readyState), 'auto backup when the full snapshot is ready');
+check(!FD.shouldCaptureOriginal(Object.assign({}, readyState, { demo: true })), 'demo mode does not auto backup');
+check(!FD.shouldCaptureOriginal(Object.assign({}, readyState, { connected: false })), 'disconnect does not auto backup');
+check(!FD.shouldCaptureOriginal(Object.assign({}, readyState, { ready: false })), 'partial capture does not auto backup');
+check(!FD.shouldCaptureOriginal(Object.assign({}, readyState, { done: true })), 'auto backup runs once per connection');
+check(!FD.shouldCaptureOriginal(Object.assign({}, readyState, { wrote: true })), 'a write closes the original snapshot');
+check(!FD.shouldCaptureOriginal(null) && !FD.shouldCaptureOriginal({}), 'empty capture state is refused');
+const partialCaps = Object.assign({}, caps);
+delete partialCaps[FD.PARAM_BLOCKS[0]];
+check(!FD.backupReady(partialCaps).ok, 'one missing block is not a full snapshot');
+check(!FD.shouldCaptureOriginal({ connected: true, demo: false, ready: FD.backupReady(partialCaps).ok, done: false, wrote: false }), 'auto backup waits for 31/31');
+check(FD.shouldCaptureOriginal({ connected: true, demo: false, ready: FD.backupReady(caps).ok, done: false, wrote: false }), 'auto backup at 31/31');
+const original = JSON.parse(JSON.stringify(FD.backupObject(caps, { role: 'original', device: 'controller' })));
+original.role = 'original';
+const originalWords = FD.wordsFromBackup(original);
+const originalPlan = FD.buildRestore(originalWords);
+check(original.coverage === '31/31' && originalPlan.ok, 'original snapshot can be restored');
+originalPlan.entries.forEach(e => check(e.frame && !FD.denied(e.addr) && FD.classify(e.frame).type === 'word', 'restore frame stays allowlisted'));
+
+check(app.includes('FD.shouldCaptureOriginal') && app.includes('fd_original') && app.includes('FD.originalFilename'), 'app wires the original snapshot');
+check(app.includes('demoUsed=true') && app.includes('demo:!!demo||demoUsed') && app.includes('demoUsed=false'), 'demo data cannot become the original snapshot');
+const capStart = app.indexOf('function captureOriginal');
+const capFn = app.slice(capStart, app.indexOf("$('btApply').onclick", capStart));
+check(capFn.includes('localStorage.fd_original') && capFn.includes('anchorDownload') && capFn.indexOf('writeSteps') < 0, 'auto backup saves a file and does not write');
+const writeAt = app.indexOf('async function writeSteps');
+check(app.indexOf('wroteThisConn=true', writeAt) < app.indexOf('await submit(step.frame)', writeAt), 'a RAM write closes the original snapshot first');
+const helloAt = app.indexOf('function startHello');
+check(app.slice(helloAt, app.indexOf('function stopLink')).indexOf('wroteThisConn') < 0, 'keep-alive is not a settings write');
+const profHandler = app.slice(app.indexOf("if($('profile'))$('profile').onchange"), app.indexOf('function clearCap'));
+check(profHandler.includes('disarm()') && profHandler.includes('renderMap()') && profHandler.includes('fd_model'), 'profile switch disarms and redraws');
+check(app.includes("['ok_pp','ok_pack','ok_safe','ok_app']") && app.includes('Demo mode cannot write.') && app.includes("writeSteps(plan.entries,'ram')"), 'apply gates stay in place');
+check(app.includes('saveCommandFrame') && app.indexOf('88 08') < 0, 'save stays on the 88 04 command');
 
 console.log('ok ' + n + ' checks');
