@@ -1,4 +1,4 @@
-/* Fardriver frame builder and base-map planner (v18).
+/* Fardriver frame builder and base-map planner (v19).
    Address writes match trailtune: AA | 0xC0+len+4 | addr | addr | payload | CRC16 lo, hi.
    CRC-16/MODBUS poly 0xA001, init 0x7F3C, over every byte except the last two.
    The length byte for a 2-byte word is 0xC6. Never 0x46.
@@ -78,31 +78,67 @@
     ND96850: { name: 'ND96850', vmax: 120, vmin: 40, ph: 850, line: 450, vclass: 96 }
   });
 
-  // Starter base-map targets. Hardware ceilings live on MODELS.
-  // ND96850 is the rock-crawler map. ND72450 stays under that map and under its own 200 A / 450 A ceiling.
+  // Controller-level base-map constants. Hardware ceilings live on MODELS.
+  // Power tiers (Eco / Crawl / Trail / Full) live on POWER. Trail is the v18 map.
   const TARGETS = Object.freeze({
     ND96850: Object.freeze({
-      lineA: 180, phaseA: 320, ratedV: 720, ratedW: 12000, maxRpm: 6500,
-      lowRpm: 2600, revRpm: 900, midRpm: 4550, accel: 32, decel: 48,
-      stopBack: 20, maxBack: 28, tested: true
+      ratedV: 720, ratedW: 12000, maxRpm: 6500,
+      lowRpm: 2600, revRpm: 900, midRpm: 4550, tested: true
     }),
     ND72450: Object.freeze({
-      lineA: 150, phaseA: 300, ratedV: 720, ratedW: 12000, maxRpm: 6500,
-      lowRpm: 2600, revRpm: 900, midRpm: 4550, accel: 20, decel: 30,
-      stopBack: 12, maxBack: 16, tested: false
+      ratedV: 720, ratedW: 12000, maxRpm: 6500,
+      lowRpm: 2600, revRpm: 900, midRpm: 4550, tested: false
     })
   });
 
-  function profileOf(modelKey) {
+  const POWER_ORDER = Object.freeze(['eco', 'crawl', 'trail', 'full']);
+
+  // ND96850: 72 V pack, 200 A BMS, 30 A BMS charge, QS165 60H 400 A safe phase.
+  // ND72450: 72 V, hard-capped at 200 A line / 450 A phase.
+  const POWER = Object.freeze({
+    ND96850: Object.freeze({
+      eco: Object.freeze({ id: 'eco', name: 'Eco', blurb: 'Gentle / learner', lineA: 70, phaseA: 160, accel: 18, decel: 30, stopBack: 12, maxBack: 18 }),
+      crawl: Object.freeze({ id: 'crawl', name: 'Crawl', blurb: 'Technical rock crawling', lineA: 120, phaseA: 240, accel: 24, decel: 38, stopBack: 16, maxBack: 22 }),
+      trail: Object.freeze({ id: 'trail', name: 'Trail', blurb: 'v18 base map', lineA: 180, phaseA: 320, accel: 32, decel: 48, stopBack: 20, maxBack: 28 }),
+      full: Object.freeze({ id: 'full', name: 'Full', blurb: 'Max safe output', lineA: 195, phaseA: 380, accel: 38, decel: 54, stopBack: 22, maxBack: 28 })
+    }),
+    ND72450: Object.freeze({
+      eco: Object.freeze({ id: 'eco', name: 'Eco', blurb: 'Gentle / learner', lineA: 60, phaseA: 140, accel: 14, decel: 22, stopBack: 8, maxBack: 12 }),
+      crawl: Object.freeze({ id: 'crawl', name: 'Crawl', blurb: 'Technical rock crawling', lineA: 100, phaseA: 220, accel: 18, decel: 26, stopBack: 10, maxBack: 14 }),
+      trail: Object.freeze({ id: 'trail', name: 'Trail', blurb: 'v18 ND72450 map', lineA: 150, phaseA: 300, accel: 20, decel: 30, stopBack: 12, maxBack: 16 }),
+      full: Object.freeze({ id: 'full', name: 'Full', blurb: 'Max safe output', lineA: 190, phaseA: 400, accel: 26, decel: 36, stopBack: 14, maxBack: 18 })
+    })
+  });
+
+  function powerKeyOf(power) {
+    const k = String(power == null || power === '' ? 'trail' : power).toLowerCase();
+    return POWER_ORDER.indexOf(k) >= 0 ? k : 'trail';
+  }
+
+  function powerTable(modelKey) {
+    return POWER[modelKey] || POWER.ND96850;
+  }
+
+  function profileOf(modelKey, powerKey) {
     const model = MODELS[modelKey] || null;
-    const targets = TARGETS[modelKey] || TARGETS.ND96850;
-    return Object.assign({}, targets, {
-      key: model ? modelKey : 'ND96850',
+    const key = model ? modelKey : 'ND96850';
+    const targets = TARGETS[key] || TARGETS.ND96850;
+    const pwr = powerKeyOf(powerKey);
+    const tier = powerTable(key)[pwr];
+    return Object.assign({}, targets, tier, {
+      key: key,
       name: model ? model.name : String(modelKey || 'ND96850'),
+      power: pwr,
+      powerName: tier.name,
       lineMax: model && model.line != null ? model.line : null,
       phaseMax: model ? model.ph : null,
       tested: targets.tested !== false
     });
+  }
+
+  function powerList(modelKey) {
+    const table = powerTable(MODELS[modelKey] ? modelKey : 'ND96850');
+    return POWER_ORDER.map(id => Object.assign({}, table[id]));
   }
 
   function crc16(bytes, n) {
@@ -311,7 +347,7 @@
     const errors = [];
     const notes = [];
     const model = MODELS[cfg && cfg.model];
-    const profile = profileOf(cfg && cfg.model);
+    const profile = profileOf(cfg && cfg.model, cfg && cfg.power);
     if (!model) errors.push('Unknown controller model.');
     const series = SERIES[cfg && cfg.series];
     if (!series) errors.push('Choose a pack series.');
@@ -449,7 +485,7 @@
     }
     return Object.assign({
       app: 'Fardriver Dash',
-      version: 'v18',
+      version: 'v19',
       created: new Date().toISOString(),
       status: 'Full param-block backup. Unsaved RAM writes revert on power cycle.',
       coverage: Object.keys(blocks).length + '/' + PARAM_BLOCKS.length,
@@ -550,17 +586,26 @@
   if (toHex(HELLO) !== HELLO_HEX) throw new Error('Hello frame mismatch');
   if (toHex(wordFrame(0x2F, 0x0041)) !== EXAMPLE_HEX) throw new Error('Verified word frame mismatch');
   if (toHex(saveCommandFrame()) !== SAVE_HEX) throw new Error('Save command mismatch');
-  if (TARGETS.ND72450.lineA > MODELS.ND72450.line || TARGETS.ND72450.phaseA > MODELS.ND72450.ph) {
-    throw new Error('ND72450 starter exceeds hardware');
+  POWER_ORDER.forEach(pwr => {
+    const a = POWER.ND72450[pwr];
+    const b = POWER.ND96850[pwr];
+    if (!a || !b) throw new Error('Missing power tier ' + pwr);
+    if (a.lineA > MODELS.ND72450.line || a.phaseA > MODELS.ND72450.ph) {
+      throw new Error('ND72450 ' + pwr + ' exceeds hardware');
+    }
+    if (b.lineA > 200 || b.phaseA > 400) throw new Error('ND96850 ' + pwr + ' exceeds pack or motor cap');
+    if (a.maxBack > 28 || b.maxBack > 28 || a.stopBack > a.maxBack || b.stopBack > b.maxBack) {
+      throw new Error(pwr + ' regen exceeds the 30 A BMS charge headroom');
+    }
+    if (a.lineA >= b.lineA) {
+      throw new Error('ND72450 ' + pwr + ' line current must stay below the ND96850 ' + pwr + ' map');
+    }
+  });
+  if (POWER.ND96850.trail.lineA !== 180 || POWER.ND96850.trail.phaseA !== 320) {
+    throw new Error('ND96850 Trail must stay the v18 map');
   }
-  if (TARGETS.ND72450.lineA >= TARGETS.ND96850.lineA || TARGETS.ND72450.phaseA >= TARGETS.ND96850.phaseA) {
-    throw new Error('ND72450 starter must stay below the ND96850 map');
-  }
-  if (TARGETS.ND72450.stopBack > TARGETS.ND96850.stopBack || TARGETS.ND72450.maxBack > TARGETS.ND96850.maxBack) {
-    throw new Error('ND72450 regen exceeds the ND96850 map');
-  }
-  if (TARGETS.ND72450.accel > TARGETS.ND96850.accel || TARGETS.ND72450.decel > TARGETS.ND96850.decel) {
-    throw new Error('ND72450 ramps exceed the ND96850 map');
+  if (POWER.ND72450.trail.lineA !== 150 || POWER.ND72450.trail.phaseA !== 300) {
+    throw new Error('ND72450 Trail must stay the v18 map');
   }
   if (MODELS.ND72450.line !== 200 || MODELS.ND72450.ph !== 450) throw new Error('ND72450 hardware rating mismatch');
 
@@ -575,6 +620,8 @@
     SERIES: SERIES,
     MODELS: MODELS,
     TARGETS: TARGETS,
+    POWER: POWER,
+    POWER_ORDER: POWER_ORDER,
     HELLO: HELLO,
     HELLO_HEX: HELLO_HEX,
     SAVE_HEX: SAVE_HEX,
@@ -598,6 +645,8 @@
     neededReady: neededReady,
     backupReady: backupReady,
     formatWord: formatWord,
+    powerKeyOf: powerKeyOf,
+    powerList: powerList,
     profileOf: profileOf,
     buildBaseMap: buildBaseMap,
     backupObject: backupObject,

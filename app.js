@@ -1,4 +1,4 @@
-const APP_VER='v18';
+const APP_VER='v19';
 // Fardriver Dash. Keep-alive is only the hello frame. Every other write goes through FD.takeWrite.
 const $=id=>document.getElementById(id);
 const FAULTS=[
@@ -34,26 +34,71 @@ function cfg(){
   return k in D?D[k]:0;
  };
  const sel=$('pack').value;
- return{chg:g('bmschg'),model:$('model').value,packSel:sel,pack:sel==='auto'?(detected||'48'):sel,bms:g('bms'),ph:g('phmax'),pp:g('pp'),wheel:g('wheel'),gr:g('gr'),diff:g('diff'),rf:g('rf'),igr:g('igr'),series:$('series').value};
+ const power=FD.powerKeyOf(($('powerSelect')&&$('powerSelect').value)||localStorage.fd_power||'trail');
+ return{chg:g('bmschg'),model:$('model').value,power:power,packSel:sel,pack:sel==='auto'?(detected||'48'):sel,bms:g('bms'),ph:g('phmax'),pp:g('pp'),wheel:g('wheel'),gr:g('gr'),diff:g('diff'),rf:g('rf'),igr:g('igr'),series:$('series').value};
 }
-function mapCfg(c){return{model:c.model,series:c.series,polePairs:c.pp,bms:c.bms,bmschg:c.chg,phmax:c.ph}}
-['model','pack','bms','bmschg','phmax','pp','gr','diff','wheel','rf','igr','series','svc','chr'].forEach(k=>{
- const s=localStorage['fd_'+k];if(s!=null&&$(k))$(k).value=s;
- $(k).onchange=()=>{localStorage['fd_'+k]=$(k).value;disarm();renderMap()};
+function mapCfg(c){return{model:c.model,power:c.power,series:c.series,polePairs:c.pp,bms:c.bms,bmschg:c.chg,phmax:c.ph}}
+['model','pack','bms','bmschg','phmax','pp','gr','diff','wheel','rf','igr','series','svc','chr','powerSelect'].forEach(k=>{
+ const store=k==='powerSelect'?'power':k;
+ const s=localStorage['fd_'+store];if(s!=null&&$(k))$(k).value=s;
+ $(k).onchange=()=>{localStorage['fd_'+store]=$(k).value;disarm();syncProfileSelect();renderMap()};
 });
+function setModel(m){
+ if(!m||!$('model'))return;
+ $('model').value=m;
+ localStorage.fd_model=m;
+ if($('profileSelect'))$('profileSelect').value=m;
+ disarm();
+ syncProfileSelect();
+ renderMap();
+}
+function setPower(p){
+ const key=FD.powerKeyOf(p);
+ if($('powerSelect'))$('powerSelect').value=key;
+ localStorage.fd_power=key;
+ disarm();
+ syncProfileSelect();
+ renderMap();
+}
+function paintPowerCards(model,power){
+ const host=$('power');if(!host)return;
+ const tiers=FD.powerList(model);
+ const sig=model+'|'+power+'|'+tiers.map(t=>t.id+t.lineA+t.phaseA).join(',');
+ if(host.dataset.sig===sig)return;
+ host.dataset.sig=sig;
+ host.innerHTML=tiers.map(t=>'<button type="button" class="pcard'+(t.id===power?' on':'')+'" data-power="'+t.id+'" value="'+t.id+'"><b>'+t.name+'</b><span class="hint">'+t.blurb+'</span><span class="spec">'+t.lineA+' A line<br>'+t.phaseA+' A phase<br>accel '+t.accel+' / decel '+t.decel+'<br>regen '+t.stopBack+'/'+t.maxBack+' A</span></button>').join('');
+ host.querySelectorAll('button').forEach(b=>b.onclick=()=>setPower(b.dataset.power));
+}
 function syncProfileSelect(){
  const m=$('model').value;
- if($('profile')&&$('profile').value!==m)$('profile').value=m;
+ const p=FD.powerKeyOf(($('powerSelect')&&$('powerSelect').value)||'trail');
+ if($('profileSelect')&&$('profileSelect').value!==m)$('profileSelect').value=m;
+ if($('powerSelect')&&$('powerSelect').value!==p)$('powerSelect').value=p;
+ if($('profile'))$('profile').querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.model===m));
+ paintPowerCards(m,p);
  if($('untested'))$('untested').hidden=m!=='ND72450';
+ const prof=FD.profileOf(m,p);
+ const label=prof.name+' · '+prof.powerName;
+ if($('activeprof'))$('activeprof').textContent=label;
+ if($('powtitle'))$('powtitle').textContent=label;
+ if($('powblurb'))$('powblurb').textContent=prof.blurb;
+ const preview=FD.buildBaseMap(mapCfg(cfg()),()=>0,{requireReady:false});
+ const word=addr=>{const e=preview.entries.find(x=>x.addr===addr);return e&&e.word!=null?e.word:null};
+ const lineW=word(0x19),phaseW=word(0x2D),stopW=word(0x30),maxW=word(0x31);
+ const show=(target,applied,unit)=>applied==null?target+' '+unit:(Math.abs(applied-target)<1e-6?target+' '+unit:target+' → '+applied+' '+unit);
+ if($('powline'))$('powline').textContent=show(prof.lineA,lineW==null?null:lineW/4,'A');
+ if($('powphase'))$('powphase').textContent=show(prof.phaseA,phaseW==null?null:phaseW/4,'A');
+ if($('powramp'))$('powramp').textContent=prof.accel+' / '+prof.decel;
+ if($('powregen'))$('powregen').textContent=(stopW==null?prof.stopBack:stopW)+' / '+(maxW==null?prof.maxBack:maxW)+' A';
 }
 const onModel=$('model').onchange;
 $('model').onchange=()=>{onModel();syncProfileSelect()};
-if($('profile'))$('profile').onchange=()=>{
- $('model').value=$('profile').value;
- localStorage.fd_model=$('model').value;
- disarm();
- renderMap();
-};
+if($('profile'))$('profile').querySelectorAll('button').forEach(b=>b.onclick=()=>setModel(b.dataset.model));
+if($('profileSelect'))$('profileSelect').onchange=()=>setModel($('profileSelect').value);
+if($('powerSelect')){
+ const onPower=$('powerSelect').onchange;
+ $('powerSelect').onchange=()=>{onPower();syncProfileSelect()};
+}
 
 function clearCap(){Object.keys(CAP).forEach(k=>{delete CAP[k]});demoUsed=false}
 function trimLog(){if(rawLog.length>80)rawLog.splice(0,rawLog.length-80);const el=$('rawlog');if(el)el.textContent=rawLog.join('\n')}
@@ -99,27 +144,45 @@ function parse(p){
  else if(addr===0xE8){S.v=(d[0]|d[1]<<8)/10;autoPack(S.v);S.a=i16(d[4],d[5])/4}
  else if(addr===0xD6)S.ct=i16(d[10],d[11]);
  else if(addr===0xF4){S.mt=i16(d[0],d[1]);S.soc=d[3]}
+ queueRender();
 }
 const feed=makeFeeder(p=>parse(p));
 function autoPack(v){if($('pack').value!=='auto'||detected)return;const r=detectPack(v);if(r){detected=r;return}
  if(!asked&&v>5){asked=true;setTimeout(()=>{const a=prompt('Pack voltage '+v.toFixed(1)+'V is ambiguous. Enter 48 or 72 (Cancel = keep asking via Setup):');if(a==='48'||a==='72')detected=a},0)}}
+function setText(id,value){const el=$(id);if(el&&el.textContent!==value)el.textContent=value}
+function setHtml(id,value){const el=$(id);if(el&&el.innerHTML!==value)el.innerHTML=value}
+function setClass(id,value){const el=$(id);if(el&&el.className!==value)el.className=value}
+const dashCache={};
+function paintNum(id,x,n,u){
+ const key=x==null?'--':x.toFixed(n);
+ if(dashCache[id]===key)return;
+ dashCache[id]=key;
+ setHtml(id,key+'<small> '+u+'</small>');
+}
 function render(){
  const c=cfg();
- $('packlbl').textContent=c.packSel==='auto'?(detected?'Pack: '+detected+'V (auto)':'Pack: detecting…'):'Pack: '+c.packSel+'V (manual)';
+ setText('packlbl',c.packSel==='auto'?(detected?'Pack: '+detected+'V (auto)':'Pack: detecting…'):'Pack: '+c.packSel+'V (manual)');
  const rpm=FD.motorRpm(S.raw,c.pp,c.rf);const kmh=FD.speedKmh(S.raw,c);
- $('speed').textContent=kmh.toFixed(0);$('rpm').textContent=rpm.toFixed(0);$('gear').textContent=S.gear??'-';$('dir').textContent=S.rev?'· REV':'';
- const f=(x,n,u)=>x==null?'--<small> '+u+'</small>':x.toFixed(n)+'<small> '+u+'</small>';
- $('volt').innerHTML=f(S.v,1,'V');$('amp').innerHTML=f(S.a,1,'A');$('kw').innerHTML=f(S.v!=null&&S.a!=null?S.v*S.a/1000:null,2,'kW');
- $('ctemp').innerHTML=f(S.ct,0,'°C');$('mtemp').innerHTML=f(S.mt,0,'°C');$('soc').textContent=S.soc!=null?'SOC '+S.soc+'%':'';
- $('regen').textContent=(S.a<0?'♻ Regen ':'')+(S.brake?'🛑 Brake':'')||'—';
+ setText('speed',kmh.toFixed(0));setText('rpm',rpm.toFixed(0));setText('gear',S.gear??'-');setText('dir',S.rev?'· REV':'');
+ paintNum('volt',S.v,1,'V');paintNum('amp',S.a,1,'A');paintNum('kw',S.v!=null&&S.a!=null?S.v*S.a/1000:null,2,'kW');
+ paintNum('ctemp',S.ct,0,'°C');paintNum('mtemp',S.mt,0,'°C');
+ setText('soc',S.soc!=null?'SOC '+S.soc+'%':'');
+ setText('regen',(S.a<0?'Regen ':'')+(S.brake?'Brake':'')||'Idle');
  const pv=PACK[c.pack]||PACK[72];const warn=[...S.faults];
  if(S.v!=null&&pv&&(S.v<pv.vmin||S.v>pv.vmax))warn.push('Voltage '+S.v.toFixed(1)+'V outside '+c.pack+'V pack range '+pv.vmin+'–'+pv.vmax+'V');
  if(S.a!=null&&S.a>c.bms)warn.push('Battery current above your BMS limit ('+c.bms+'A)');
- $('errbox').className='err'+(warn.length?' on':'');$('errtitle').textContent=warn.length?'⚠ '+warn.length+' warning(s)':'✅ No faults';
- $('errlist').innerHTML=warn.map(w=>'• '+w).join('<br>');
- $('pkt').textContent='Valid packets: '+S.pk;
+ setClass('errbox','err'+(warn.length?' on':''));
+ setText('errtitle',warn.length?warn.length+' warning(s)':'No faults');
+ setHtml('errlist',warn.map(w=>'• '+w).join('<br>'));
+ setText('pkt','Valid packets: '+S.pk);
 }
-setInterval(render,200);
+let dashRaf=0,dashQueued=false;
+function queueRender(){
+ if(dashQueued)return;
+ dashQueued=true;
+ dashRaf=requestAnimationFrame(()=>{dashQueued=false;render()});
+}
+setInterval(queueRender,100);
 
 let demo=null,t=0;
 function frame(addr,d){const id=FD.ADDR.indexOf(addr);const p=new Array(16).fill(0);p[0]=0xAA;p[1]=id;d.forEach((x,i)=>p[2+i]=x&255);const c=FD.crc16(p,14);p[14]=c&255;p[15]=c>>8;return p}
@@ -129,9 +192,21 @@ function demoTick(){t+=0.1;const c=cfg();const pv=PACK[c.pack]||PACK[72];const t
  feed(frame(0xE2,[0x01|(2<<2),0,fault,0,0,0,raw,raw>>8]));
  feed(frame(0xE8,[v,v>>8,0,0,amps,amps>>8]));
  feed(frame(0xD6,[0,0,0,0,0,0,0,0,0,0,38+Math.round(thr*10),0]));
- feed(frame(0xF4,[55+Math.round(thr*20),0,0,72]));}
+ feed(frame(0xF4,[55+Math.round(thr*20),0,0,72]));
+}
+function demoWord(addr,fallback){
+ const known={0x0B:0x1A40,0x14:0x1204,0x15:5000,0x16:8000,0x17:720,0x19:400,0x1A:0x0011,0x1F:600,0x26:400,0x27:800,0x28:2000,0x29:700,0x2A:3600,0x2B:24,0x2D:800,0x2F:18,0x30:8,0x31:12,0x32:0x4040,0x33:0x4040,0xBE:0x1101};
+ return known[addr]!=null?known[addr]:fallback;
+}
+function demoParams(){
+ FD.PARAM_BLOCKS.forEach(block=>{
+  const data=[];
+  for(let i=0;i<6;i++){const w=demoWord(block+i,0x1000+block+i);data.push(w&255,w>>8)}
+  feed(frame(block,data));
+ });
+}
 $('btDemo').onclick=()=>{if(demo){clearInterval(demo);demo=null;$('status').textContent=connected?($('status').dataset.name||'Connected'):'Disconnected';$('status').className=connected?'badge ok':'badge';$('btDemo').textContent='Demo mode';return}
- demoUsed=true;demo=setInterval(demoTick,100);if(!connected){$('status').textContent='DEMO';$('status').className='badge demo'}$('btDemo').textContent='Stop demo'};
+ demoUsed=true;demoParams();demoParams();demo=setInterval(demoTick,100);if(!connected){$('status').textContent='DEMO';$('status').className='badge demo'}$('btDemo').textContent='Stop demo'};
 
 const CB={0:'unknown CoreBluetooth error',1:'invalid parameters',2:'operation cancelled / no device selected (or invalid handle)',3:'device not connected',5:'operation cancelled',6:'connection timed out',7:'device disconnected',8:'UUID not allowed',10:'connection failed',11:'connection limit reached (dongle busy?)',13:'operation not supported',14:'pairing removed',15:'encryption timed out'};
 function bleErr(e){const raw={type:typeof e,name:e&&e.name,message:e&&e.message,code:e&&e.code,str:String(e)};try{raw.json=JSON.stringify(e)}catch(_){}
@@ -506,32 +581,33 @@ $('btSave').onclick=async()=>{
  }finally{session.active=false;session.allow=null;session.expectHex=null;busy=false;updateButtons()}
 };
 
-function profileBlurb(model){
- const p=FD.profileOf(model);
+function profileBlurb(model,power){
+ const p=FD.profileOf(model,power);
  const tail=' Apply writes RAM one address at a time and waits for the controller to echo it. Save to flash is a separate button. A power cycle reverts unsaved RAM.';
- if(model==='ND72450')return 'ND72450 starter map: '+p.lineA+' A line, '+p.phaseA+' A phase, '+(p.ratedV/10).toFixed(1)+' V rated, accel '+p.accel+', decel '+p.decel+', brake-only regen '+p.stopBack+'/'+p.maxBack+' A, hill hold off. Hardware ceiling '+p.lineMax+' A line / '+p.phaseMax+' A phase. Write method is not yet tested on the ND72450.'+tail;
- if(model==='ND96850')return 'ND96850 rock-crawler map: QS165 60H, 5 pole pairs, '+p.lineA+' A line, '+p.phaseA+' A phase, '+(p.ratedV/10).toFixed(1)+' V rated, '+p.maxRpm+' rpm max, line throttle, accel '+p.accel+', decel '+p.decel+', brake-only regen '+p.stopBack+'/'+p.maxBack+' A, hill hold off. Setup defaults are 6.5:1 reduction, 3.909 diff, and 32 in / 2.55 m tyres.'+tail;
- return 'Model '+model+'. Hardware clamps follow the selected model.'+tail;
+ if(model==='ND72450')return 'ND72450 '+p.powerName+' map: '+p.lineA+' A line, '+p.phaseA+' A phase, '+(p.ratedV/10).toFixed(1)+' V rated, accel '+p.accel+', decel '+p.decel+', brake-only regen '+p.stopBack+'/'+p.maxBack+' A, hill hold off. Hardware ceiling '+p.lineMax+' A line / '+p.phaseMax+' A phase. Write method is not yet tested on the ND72450.'+tail;
+ if(model==='ND96850')return 'ND96850 '+p.powerName+' map: QS165 60H, 5 pole pairs, '+p.lineA+' A line, '+p.phaseA+' A phase, '+(p.ratedV/10).toFixed(1)+' V rated, '+p.maxRpm+' rpm max, line throttle, accel '+p.accel+', decel '+p.decel+', brake-only regen '+p.stopBack+'/'+p.maxBack+' A, hill hold off. Setup defaults are 6.5:1 reduction, 3.909 diff, and 32 in / 2.55 m tyres.'+tail;
+ return 'Model '+model+' · '+p.powerName+'. Hardware clamps follow the selected model.'+tail;
 }
+let lastMapRows='';
 function renderMap(){
  const c=cfg();
  syncProfileSelect();
  const plan=FD.buildBaseMap(mapCfg(c),readStable,{requireReady:false});
- const prof=FD.profileOf(c.model);
+ const prof=FD.profileOf(c.model,c.power);
  const need=FD.neededReady(CAP),full=FD.backupReady(CAP);
- if($('mapintro'))$('mapintro').textContent=profileBlurb(c.model);
- $('mapsum').textContent='Profile '+c.model+' · line '+prof.lineA+' A · phase '+prof.phaseA+' A · pole pairs '+c.pp+' · BMS '+c.bms+' A · charge '+c.chg+' A · motor phase max '+c.ph+' A. Edit limits in Setup.';
- $('mapnotes').textContent=plan.notes.concat(plan.errors).join(' ');
+ if($('mapintro'))setText('mapintro',profileBlurb(c.model,c.power));
+ setText('mapsum','Profile '+c.model+' · '+prof.powerName+' · line '+prof.lineA+' A · phase '+prof.phaseA+' A · pole pairs '+c.pp+' · BMS '+c.bms+' A · charge '+c.chg+' A · motor phase max '+c.ph+' A. Edit limits in Setup.');
+ setText('mapnotes',plan.notes.concat(plan.errors).join(' '));
  let rows='';
  plan.entries.forEach(e=>{
   const diff=e.current!=null&&e.word!=null&&e.current!==e.word;
   rows+='<div class="diffrow'+(diff?' chg':'')+'"><div class="addr">'+FD.hexAddr(e.addr)+' · '+e.name+'</div><div>Now '+e.currentText+'</div><div class="new">New '+e.nextText+'</div></div>';
  });
- $('difftbl').innerHTML=rows;
+ if(rows!==lastMapRows){$('difftbl').innerHTML=rows;lastMapRows=rows}
  const wait=full.missing.length?' · waiting for '+full.missing.length+' more':' · full backup ready';
- $('mapstat').textContent='Param blocks '+(FD.PARAM_BLOCKS.length-full.missing.length)+'/'+FD.PARAM_BLOCKS.length+wait
+ setText('mapstat','Param blocks '+(FD.PARAM_BLOCKS.length-full.missing.length)+'/'+FD.PARAM_BLOCKS.length+wait
   +'. Needed stable '+(FD.NEEDED_BLOCKS.length-need.missing.length-need.unstable.length)+'/'+FD.NEEDED_BLOCKS.length
-  +(need.unstable.length?' · unstable '+need.unstable.map(FD.hexAddr).join(', '):'');
+  +(need.unstable.length?' · unstable '+need.unstable.map(FD.hexAddr).join(', '):''));
 }
 function renderBk(){
  const n=FD.PARAM_BLOCKS.filter(a=>CAP[a]).length;
@@ -562,8 +638,14 @@ if($('btOrig'))$('btOrig').onclick=async()=>{
  }
 };
 
-document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('.tab').forEach(x=>x.classList.remove('on'));$('t-'+b.dataset.t).classList.add('on')});
-if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js?v=18').catch(()=>{});
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
+ document.querySelectorAll('.tab').forEach(x=>x.classList.remove('on'));
+ document.querySelectorAll('nav button').forEach(x=>x.classList.remove('on'));
+ $('t-'+b.dataset.t).classList.add('on');
+ b.classList.add('on');
+ if(b.dataset.t==='map')renderMap();
+});
+if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js?v=19').catch(()=>{});
 $('ver').textContent=APP_VER;
 $('bleflt').checked=localStorage.fd_bleflt==='1';
 $('bleflt').onchange=()=>localStorage.fd_bleflt=$('bleflt').checked?'1':'0';
@@ -578,5 +660,6 @@ try{if(localStorage.fd_original)originalBackup=JSON.parse(localStorage.fd_origin
 try{if(localStorage.fd_full_backup)lastBackup=JSON.parse(localStorage.fd_full_backup);else if(localStorage.fd_tune)lastBackup=JSON.parse(localStorage.fd_tune)}catch(e){lastBackup=null}
 if(originalBackup)showOriginalUi('Original controller snapshot is saved in this browser. Tap Download original backup if you need the file again.');
 updateButtons();
+syncProfileSelect();
 if(location.hash.includes('demo'))$('btDemo').click();
 if(location.hash.includes('prof')||location.hash.includes('map'))document.querySelector('nav button[data-t=map]').click();
