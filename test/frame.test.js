@@ -171,7 +171,7 @@ FD.PARAM_BLOCKS.forEach((b, i) => {
 check(FD.backupReady(caps).ok && FD.neededReady(caps).ok, 'full capture is ready');
 const backup = JSON.parse(JSON.stringify(FD.backupObject(caps, { device: 'test' })));
 check(FD.PARAM_BLOCKS.length === 31, '31 param blocks');
-check(backup.version === 'v18' && backup.coverage === '31/31', 'backup coverage');
+check(backup.version === 'v19' && backup.coverage === '31/31', 'backup coverage');
 const restored = FD.wordsFromBackup(backup);
 FD.BASE_ADDRS.forEach(addr => check(restored[addr] === caps[FD.blockOf(addr)].words[addr - FD.blockOf(addr)], 'backup word ' + addr));
 const restorePlan = FD.buildRestore(restored);
@@ -190,12 +190,13 @@ const root = path.join(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
 const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
-check(html.includes('app.js?v=18') && html.includes('protocol.js?v=18'), 'html cache version');
-check(sw.includes("fardash-v18") && !sw.includes('fardash-v17'), 'service worker cache');
-check(app.includes("APP_VER='v18'") && app.includes('sw.js?v=18') && !app.includes("APP_VER='v17'"), 'app version');
+check(html.includes('app.js?v=19') && html.includes('protocol.js?v=19'), 'html cache version');
+check(sw.includes("fardash-v19") && !sw.includes('fardash-v18'), 'service worker cache');
+check(app.includes("APP_VER='v19'") && app.includes('sw.js?v=19') && !app.includes("APP_VER='v18'"), 'app version');
 check(html.includes('Write path verified on other Fardriver firmware only; backup first.'), 'banner');
 check(app.includes('ND96850') && html.includes('ND96850'), 'ND96850 is in the app');
 check(html.includes('id="profile"') && html.includes('value="ND72450"') && html.includes('value="ND96850"'), 'profile selector');
+check(html.includes('id="power"') && html.includes('id="powerSelect"') && html.includes('id="activeprof"'), 'power preset controls');
 check(html.includes('Write method is not yet tested on the ND72450.'), 'ND72450 untested note');
 check(html.includes('rel="icon"') && html.includes('href="icon.svg"'), 'svg favicon link');
 check(html.includes('id="btOrig"') && html.includes('Download original backup'), 'original download button');
@@ -309,9 +310,82 @@ const writeAt = app.indexOf('async function writeSteps');
 check(app.indexOf('wroteThisConn=true', writeAt) < app.indexOf('await submit(step.frame)', writeAt), 'a RAM write closes the original snapshot first');
 const helloAt = app.indexOf('function startHello');
 check(app.slice(helloAt, app.indexOf('function stopLink')).indexOf('wroteThisConn') < 0, 'keep-alive is not a settings write');
-const profHandler = app.slice(app.indexOf("if($('profile'))$('profile').onchange"), app.indexOf('function clearCap'));
-check(profHandler.includes('disarm()') && profHandler.includes('renderMap()') && profHandler.includes('fd_model'), 'profile switch disarms and redraws');
+const modelFn = app.slice(app.indexOf('function setModel'), app.indexOf('function setPower'));
+const powerFn = app.slice(app.indexOf('function setPower'), app.indexOf('function paintPowerCards'));
+check(modelFn.includes('disarm()') && modelFn.includes('renderMap()') && modelFn.includes('fd_model'), 'controller switch disarms and redraws');
+check(powerFn.includes('disarm()') && powerFn.includes('renderMap()') && powerFn.includes('fd_power'), 'power switch disarms and redraws');
+check(app.includes("if($('profile'))$('profile').querySelectorAll('button')") && app.includes('setPower(b.dataset.power)'), 'segmented controller and power buttons');
 check(app.includes("['ok_pp','ok_pack','ok_safe','ok_app']") && app.includes('Demo mode cannot write.') && app.includes("writeSteps(plan.entries,'ram')"), 'apply gates stay in place');
 check(app.includes('saveCommandFrame') && app.indexOf('88 08') < 0, 'save stays on the 88 04 command');
+check(app.includes('requestAnimationFrame') && app.includes('function queueRender') && app.includes('paintNum'), 'telemetry uses rAF and skips unchanged values');
+check(app.includes('demoParams') && app.includes('demoUsed=true'), 'demo mode fills param blocks for map inspection');
+
+const EXPECT = {
+  ND96850: {
+    eco: { lineA: 70, phaseA: 160, accel: 18, decel: 30, stopBack: 12, maxBack: 18 },
+    crawl: { lineA: 120, phaseA: 240, accel: 24, decel: 38, stopBack: 16, maxBack: 22 },
+    trail: { lineA: 180, phaseA: 320, accel: 32, decel: 48, stopBack: 20, maxBack: 28 },
+    full: { lineA: 195, phaseA: 380, accel: 38, decel: 54, stopBack: 22, maxBack: 28 }
+  },
+  ND72450: {
+    eco: { lineA: 60, phaseA: 140, accel: 14, decel: 22, stopBack: 8, maxBack: 12 },
+    crawl: { lineA: 100, phaseA: 220, accel: 18, decel: 26, stopBack: 10, maxBack: 14 },
+    trail: { lineA: 150, phaseA: 300, accel: 20, decel: 30, stopBack: 12, maxBack: 16 },
+    full: { lineA: 190, phaseA: 400, accel: 26, decel: 36, stopBack: 14, maxBack: 18 }
+  }
+};
+check(FD.POWER_ORDER.join(',') === 'eco,crawl,trail,full', 'four power tiers');
+check(FD.powerKeyOf() === 'trail' && FD.powerKeyOf('FULL') === 'full' && FD.powerKeyOf('nope') === 'trail', 'power key defaults to trail');
+['ND96850', 'ND72450'].forEach(model => {
+  FD.POWER_ORDER.forEach(power => {
+    const want = EXPECT[model][power];
+    const prof = FD.profileOf(model, power);
+    check(prof.lineA === want.lineA && prof.phaseA === want.phaseA && prof.accel === want.accel && prof.decel === want.decel && prof.stopBack === want.stopBack && prof.maxBack === want.maxBack, model + ' ' + power + ' targets');
+    check(prof.ratedV === 720 && prof.maxRpm === 6500 && prof.power === power, model + ' ' + power + ' keeps 72 V / 6500 rpm');
+    const built = FD.buildBaseMap({ model: model, power: power, series: '20S-NMC', polePairs: 5, bms: 250, bmschg: 30, phmax: 400 }, () => base, { requireReady: true });
+    check(built.ok, model + ' ' + power + ' map builds: ' + built.errors.join('; '));
+    const got = {};
+    built.entries.forEach(e => { got[e.addr] = e; });
+    const lineCap = Math.min(want.lineA, 0.9 * 250, model === 'ND72450' ? 200 : 450);
+    const phaseCap = Math.min(want.phaseA, 400, model === 'ND72450' ? 450 : 850);
+    check(got[0x19].word === Math.floor(lineCap * 4 + 1e-9) && got[0x26].word === got[0x19].word, model + ' ' + power + ' line raw');
+    check(got[0x2D].word === Math.floor(phaseCap * 4 + 1e-9) && got[0x27].word === got[0x2D].word, model + ' ' + power + ' phase raw');
+    check(got[0x2F].word === want.accel && got[0x2B].word === want.decel, model + ' ' + power + ' ramps');
+    check(got[0x30].word === want.stopBack && got[0x31].word === want.maxBack, model + ' ' + power + ' regen');
+    check(got[0x0B].word === withBits(base, 13, 2, 3), model + ' ' + power + ' hill hold off');
+    check(got[0x14].word === ((base & 0xFF00) | 5) && got[0x17].word === 720 && got[0x15].word === 6500, model + ' ' + power + ' motor constants');
+    check(got[0x1A].word === withBits(withBits(base, 0, 2, 2), 2, 2, 0), model + ' ' + power + ' line throttle');
+    built.entries.forEach(e => {
+      check(e.frame && e.frame[1] === 0xC6 && FD.classify(e.frame).type === 'word', model + ' ' + power + ' frame ' + e.label);
+      check(!FD.denied(e.addr) && e.addr !== 0xA0 && e.addr !== 0x22 && e.addr !== 0x0C && e.addr !== 0x25, model + ' ' + power + ' allowlisted');
+      check(FD.BASE_ADDRS.indexOf(e.addr) >= 0, model + ' ' + power + ' stays on the base-map list');
+    });
+    check(got[0x19].word / 4 <= (model === 'ND72450' ? 200 : 200) + 1e-6, model + ' ' + power + ' line stays inside the 200 A pack');
+    check(got[0x2D].word / 4 <= 400 + 1e-6, model + ' ' + power + ' phase stays inside the 400 A motor cap');
+    check(got[0x31].word <= 28, model + ' ' + power + ' regen stays under the 30 A charge limit');
+  });
+});
+const full96 = FD.buildBaseMap({ model: 'ND96850', power: 'full', series: '21S-NMC', polePairs: 5, bms: 200, bmschg: 30, phmax: 400 }, () => base, { requireReady: true });
+check(full96.ok && full96.entries.find(e => e.addr === 0x19).word === 720, 'ND96850 Full clamps to 0.9× 200 A BMS');
+check(full96.entries.find(e => e.addr === 0x2D).word === 1520, 'ND96850 Full writes 380 A phase');
+check(full96.notes.some(s => s.indexOf('from 195 A') >= 0), 'ND96850 Full notes the BMS line clamp');
+const open96 = FD.buildBaseMap({ model: 'ND96850', power: 'full', series: '21S-NMC', polePairs: 5, bms: 220, bmschg: 30, phmax: 400 }, () => base, { requireReady: true });
+check(open96.ok && open96.entries.find(e => e.addr === 0x19).word === 780, 'ND96850 Full writes 195 A when BMS headroom allows');
+const full72 = FD.buildBaseMap({ model: 'ND72450', power: 'full', series: '24S-LFP', polePairs: 5, bms: 200, bmschg: 30, phmax: 450 }, () => base, { requireReady: true });
+check(full72.ok && full72.entries.find(e => e.addr === 0x19).word === 720, 'ND72450 Full clamps to 0.9× 200 A BMS');
+check(full72.entries.find(e => e.addr === 0x2D).word === 1600, 'ND72450 Full writes 400 A phase');
+const open72 = FD.buildBaseMap({ model: 'ND72450', power: 'full', series: '24S-LFP', polePairs: 5, bms: 220, bmschg: 30, phmax: 450 }, () => base, { requireReady: true });
+check(open72.ok && open72.entries.find(e => e.addr === 0x19).word === 760, 'ND72450 Full writes 190 A when BMS headroom allows');
+check(open72.entries.find(e => e.addr === 0x19).word <= 200 * 4 && open72.entries.find(e => e.addr === 0x2D).word <= 450 * 4, 'ND72450 Full stays inside 200 A / 450 A hardware');
+const hotFull = FD.buildBaseMap({ model: 'ND72450', power: 'full', series: '20S-NMC', polePairs: 5, bms: 5000, bmschg: 500, phmax: 5000 }, () => base, { requireReady: true });
+check(hotFull.ok && hotFull.entries.find(e => e.addr === 0x19).word === 760 && hotFull.entries.find(e => e.addr === 0x2D).word === 1600, 'ND72450 Full cap holds when BMS is unbounded');
+const ecoLow = FD.buildBaseMap({ model: 'ND96850', power: 'eco', series: '23S-LFP', polePairs: 5, bms: 50, bmschg: 10, phmax: 100 }, () => base, { requireReady: true });
+check(ecoLow.ok && ecoLow.entries.find(e => e.addr === 0x19).word === 180, 'Eco line follows 0.9× BMS when lower');
+check(ecoLow.entries.find(e => e.addr === 0x2D).word === 400, 'Eco phase follows the motor cap when lower');
+check(ecoLow.entries.find(e => e.addr === 0x30).word === 8 && ecoLow.entries.find(e => e.addr === 0x31).word === 8, 'Eco regen follows charge limit minus 2');
+const crawl72 = FD.buildBaseMap({ model: 'ND72450', power: 'crawl', series: '20S-NMC', polePairs: 5, bms: 200, bmschg: 30, phmax: 400 }, () => base, { requireReady: true });
+check(crawl72.ok && crawl72.entries.find(e => e.addr === 0x19).word === 400 && crawl72.entries.find(e => e.addr === 0x2D).word === 880, 'ND72450 Crawl writes 100 A / 220 A');
+check(FD.profileOf('ND961000', 'eco').lineA === 70 && FD.profileOf('ND961000', 'full').phaseA === 380, 'ND961000 follows the ND96850 power tiers');
+check(app.includes('armedKey=null;armedRestore=null;armedSave=false'), 'disarm clears Apply, Restore, and Save');
 
 console.log('ok ' + n + ' checks');

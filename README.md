@@ -4,17 +4,33 @@ Static Web Bluetooth dashboard for a Fardriver controller. Published on GitHub P
 
 https://heartwoodew.github.io/fardriver-dash/
 
-Version 18 can apply a conservative base map to an **ND96850** (96 V class, 450 A line / 850 A phase hardware) or an **ND72450** (72 V, 200 A max line / 450 A max phase) over BLE. Owner: Alex.
+Version 19 adds Eco / Crawl / Trail / Full power presets for the **ND96850** (96 V class hardware, used here on a 72 V pack) and the **ND72450** (72 V, 200 A max line / 450 A max phase). Owner: Alex.
 
 **Write path verified on other Fardriver firmware only; backup first. The write method is not yet tested on the ND72450.**
 
 ## Profiles
 
-The Map tab selects the controller profile. Switching profile disarms Apply, Restore, and Save, and refreshes the diff table.
+The Map tab selects the controller and a power preset. Switching either one disarms Apply, Restore, and Save, and refreshes the diff table. Trail is the v18 base map.
 
-ND96850 keeps the rock-crawler map: QS165 60H, 5 pole pairs, 180 A line, 320 A phase, 72 V rated, 6500 rpm, line throttle, accel 32, decel 48, brake-only regen 20/28 A, hill hold off. Setup defaults stay 6.5:1 reduction, 3.909 diff, and 2.55 m tyres.
+ND96850 keeps QS165 60H, 5 pole pairs, 72 V rated, 6500 rpm, line throttle, hill hold off, and the existing LVC options. Setup defaults stay 6.5:1 reduction, 3.909 diff, 2.55 m tyres, 200 A BMS, 30 A BMS charge, and 400 A motor phase.
 
-ND72450 uses a lower starter: 150 A line, 300 A phase, 72 V rated, accel 20, decel 30, brake-only regen 12/16 A, hill hold off. BMS and motor limits can only pull those currents down. Line current stays at or below 150 A and the 200 A hardware ceiling. Phase current stays at or below 300 A and the 450 A hardware ceiling. Regen stays at or below 12/16 A.
+| Preset | Line | Phase | Accel / decel | Brake regen |
+| --- | --- | --- | --- | --- |
+| Eco | 70 A | 160 A | 18 / 30 | 12 / 18 A |
+| Crawl | 120 A | 240 A | 24 / 38 | 16 / 22 A |
+| Trail | 180 A | 320 A | 32 / 48 | 20 / 28 A |
+| Full | 195 A | 380 A | 38 / 54 | 22 / 28 A |
+
+ND72450 uses the same four names with lower starter currents, still under 200 A line / 450 A phase, hill hold off:
+
+| Preset | Line | Phase | Accel / decel | Brake regen |
+| --- | --- | --- | --- | --- |
+| Eco | 60 A | 140 A | 14 / 22 | 8 / 12 A |
+| Crawl | 100 A | 220 A | 18 / 26 | 10 / 14 A |
+| Trail | 150 A | 300 A | 20 / 30 | 12 / 16 A |
+| Full | 190 A | 400 A | 26 / 36 | 14 / 18 A |
+
+BMS and motor limits can only pull those currents down. Line current stays at or below 0.9× the BMS discharge setting. With the default 200 A BMS that cap is 180 A, so Full notes the clamp until the BMS field is high enough for the preset. Regen stays at or below the charge limit minus 2 A.
 
 Pack series sets the low-voltage cutoff for either profile: 20S NMC 62.0 V, 21S NMC 65.1 V, 23S LFP 69.0 V, 24S LFP 72.0 V.
 
@@ -22,7 +38,7 @@ Pack series sets the low-voltage cutoff for either profile: 20S NMC 62.0 V, 21S 
 
 The only keep-alive is `AA 13 EC 07 01 5F 10 EF`, sent on connect and every second. No PIN or binding commands are sent.
 
-On a real connection (not demo), the first time all 31 param blocks have been captured the page stores that original snapshot and downloads `fardriver-original-….json`, before any write. The snapshot stays in this browser. If the browser blocks the automatic download, tap Download original backup. Restore original writes those base-map words back.
+On a real connection (not demo), the first time all 31 param blocks have been captured the page stores that original snapshot and downloads `fardriver-original-….json`, before any write. The snapshot stays in this browser. If the browser blocks the automatic download, tap Download original backup. Restore original writes those base-map words back. Demo mode never overwrites that snapshot.
 
 Apply base map downloads a JSON backup of every streamed param block, shows the current and new raw values, and writes only the allowlisted addresses to RAM. It still refuses to write until the controller is connected, a pack series is selected, the four confirmations are ticked, there are no faults, and a full backup is captured. The first press arms the write. The second press sends it. Each write is checked against the live stream (3 s). A fault in word `0xE3` (brake lever bit 15 ignored) or a missed read-back stops the sequence. Unsaved RAM reverts on power cycle.
 
@@ -42,4 +58,4 @@ Road speed uses motor rpm ÷ internal gearbox (default 2.37) ÷ reduction ratio 
 node test/frame.test.js
 ```
 
-The script checks the CRC, the verified word frame `AA C6 2F 2F 41 00 89 A0`, the hello frame, the ND96850 and ND72450 maps, the never-write allowlist, and that the original-settings backup runs once on a full real capture and never from demo mode. Factory reset / PIN / other `88xx` payloads cannot be sent.
+The script checks the CRC, the verified word frame `AA C6 2F 2F 41 00 89 A0`, the hello frame, every ND96850 and ND72450 power preset, the never-write allowlist, and that the original-settings backup runs once on a full real capture and never from demo mode. Factory reset / PIN / other `88xx` payloads cannot be sent.
