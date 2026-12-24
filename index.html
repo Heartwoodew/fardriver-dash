@@ -43,8 +43,8 @@ button:active:not(:disabled){transform:scale(.98)}
 .c .v small,.num small{font-size:14px;color:var(--mut);font-weight:600}
 .err{margin-top:8px;padding:12px;background:#1d3a2a;border-color:#245c3c}
 .err.on{background:var(--badbg);border-color:#6a2a2a}
-nav{position:fixed;bottom:0;left:0;right:0;display:flex;gap:6px;background:#10161e;border-top:1px solid var(--line);padding:8px 10px calc(8px + var(--safe-b))}
-nav button{flex:1;margin:0;background:transparent;color:var(--mut);font-weight:700}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;gap:4px;background:#10161e;border-top:1px solid var(--line);padding:8px 8px calc(8px + var(--safe-b))}
+nav button{flex:1;margin:0;background:transparent;color:var(--mut);font-weight:700;padding:10px 4px;font-size:14px}
 nav button.on{background:#243040;color:var(--fg)}
 .tab{display:none}.tab.on{display:block}
 label{display:block;margin:12px 0 6px;color:var(--mut);font-size:13px;font-weight:650}
@@ -79,27 +79,57 @@ input[type=checkbox]{width:18px;height:18px;min-height:0;margin-top:2px;accent-c
 @media (prefers-reduced-motion:no-preference){
   button,.seg button,.pcard,.badge,.tab.on{transition:background-color .16s ease,border-color .16s ease,color .16s ease,transform .12s ease,opacity .16s ease}
 }
+.recbar{display:none;align-items:center;gap:8px;margin:0 0 10px;padding:8px 12px;border-radius:12px;background:#4a1a1a;border:1px solid #6a2a2a;font-weight:700;font-variant-numeric:tabular-nums}
+.recbar.on{display:flex}
+.recdot{width:10px;height:10px;border-radius:99px;background:#ff5a5a;flex:0 0 auto}
+.recbar .grow{flex:1;min-width:0}
+button.rec{background:#8a2424;color:#fff;font-weight:700}
+button.rec.on{background:#ff5a5a;color:#1a0505}
+.logitem{display:block;width:100%;text-align:left;background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:12px;margin:8px 0}
+.logitem b{display:block;font-size:16px}
+.logitem .meta{color:var(--mut);font-size:13px;margin-top:4px}
+.logitem .peaks{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.logitem .peaks span,.badge.soft{background:var(--elev);border:1px solid var(--line);border-radius:99px;padding:3px 8px;font-size:12px;font-weight:650}
+.chartwrap{position:relative;background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:8px;margin:8px 0;touch-action:none}
+.chartwrap canvas{display:block;width:100%;height:220px}
+.chans{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.chans button{min-height:36px;padding:6px 10px;font-size:13px;border-radius:99px}
+.chans button.on{background:#163524;border:1px solid var(--ok)}
+.scrub{font-variant-numeric:tabular-nums;min-height:3.2em}
+.peakgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.peakgrid .c{min-height:78px}
+.peakgrid .c .v{font-size:24px}
+#logdetail[hidden],#loglistwrap[hidden]{display:none!important}
+@media (prefers-reduced-motion:no-preference){
+  .recdot{animation:recpulse 1.2s ease-in-out infinite}
+}
+@keyframes recpulse{50%{opacity:.35}}
 @media (min-width:640px){
   .powers{grid-template-columns:repeat(4,1fr)}
   .pcard{min-height:132px}
+  .chartwrap canvas{height:280px}
 }
 </style>
 </head>
 <body>
 <header>
   <div class="brand">
-    <h1>Fardriver Dash <small id="ver">v19</small></h1>
+    <h1>Fardriver Dash <small id="ver">v20</small></h1>
     <div id="activeprof" class="chip">ND96850 · Trail</div>
   </div>
   <span id="status" class="badge">Disconnected</span>
 </header>
 <div class="banner" role="note">Write path verified on other Fardriver firmware only; backup first.</div>
 <div class="row"><button class="pri" id="btConnect">Connect BLE</button><button id="btDemo">Demo mode</button></div>
+<div id="recbar" class="recbar" role="status" aria-live="polite"><span class="recdot" aria-hidden="true"></span><span class="grow" id="recstat">Recording</span></div>
 <div id="bleerr" class="err on" style="display:none;margin:0 0 10px"></div>
 <p class="note" id="origmsg"></p>
 <button id="btOrig" type="button" hidden style="width:100%;margin:0 0 10px">Download original backup</button>
 
 <section id="t-dash" class="tab on">
+  <div class="row"><button class="rec" id="btRec" type="button">Start recording</button></div>
+  <label class="chk"><input type="checkbox" id="autorec" checked> Auto-record every run</label>
+  <p class="note" id="recmsg">Auto-record is on. Demo mode or a Bluetooth connection starts a log, and the run is saved when the session ends.</p>
   <div class="big">
     <div class="v" id="speed">0</div>
     <div class="u"><span id="rpm">0</span> rpm · Gear <span id="gear">-</span> <span id="dir"></span> · km/h</div>
@@ -170,6 +200,34 @@ input[type=checkbox]{width:18px;height:18px;min-height:0;margin-top:2px;accent-c
   <pre id="writelog" class="note"></pre>
 </section>
 
+<section id="t-log" class="tab">
+  <h2>Logs</h2>
+  <div id="loglistwrap">
+    <p class="note" id="logempty">No saved runs yet. Auto-record starts when Demo mode or a Bluetooth connection goes live.</p>
+    <div id="loglist"></div>
+    <div class="stack">
+      <button id="btLogClear" type="button">Clear all logs</button>
+    </div>
+    <p class="note" id="logretain">Logs auto-delete after 7 days.</p>
+    <p class="note" id="logmsg"></p>
+  </div>
+  <div id="logdetail" hidden>
+    <button type="button" id="btLogBack">Back to logs</button>
+    <h3 id="logtitle" style="text-transform:none;letter-spacing:0;color:var(--fg);font-size:18px;margin-top:12px">Run</h3>
+    <p class="note" id="logmeta"></p>
+    <div class="peakgrid" id="logpeaks"></div>
+    <div class="chans" id="logchans"></div>
+    <div class="chartwrap"><canvas id="logchart" width="360" height="220"></canvas></div>
+    <p class="note scrub" id="logscrub">Drag the chart to inspect a sample.</p>
+    <div class="stack">
+      <button class="pri" id="btLogCsv" type="button">Export CSV</button>
+      <button id="btLogJson" type="button">Export JSON</button>
+      <button id="btLogRename" type="button">Rename</button>
+      <button id="btLogDelete" type="button">Delete this log</button>
+    </div>
+  </div>
+</section>
+
 <section id="t-set" class="tab">
   <h2>Setup</h2>
   <label for="model">Controller profile</label>
@@ -216,9 +274,11 @@ input[type=checkbox]{width:18px;height:18px;min-height:0;margin-top:2px;accent-c
 <nav>
   <button type="button" data-t="dash" class="on">Dash</button>
   <button type="button" data-t="map">Map</button>
+  <button type="button" data-t="log">Logs</button>
   <button type="button" data-t="set">Setup</button>
 </nav>
-<script src="protocol.js?v=19"></script>
-<script src="app.js?v=19"></script>
+<script src="protocol.js?v=20"></script>
+<script src="datalog.js?v=20"></script>
+<script src="app.js?v=20"></script>
 </body>
 </html>
