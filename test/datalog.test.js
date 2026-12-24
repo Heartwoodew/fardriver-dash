@@ -112,6 +112,44 @@ const phase = FDLog.phaseCurrent(0x00, 0x10, 0x00);
 check(Math.abs(phase - 1.953125 * Math.sqrt(0x1000)) < 1e-9, 'phase current uses the 24-bit square-root scale');
 check(FDLog.throttleDepth(0xE8, 0x03) === 1000, 'throttle depth is little-endian');
 
+check(FDLog.AUTO_RECORD_DEFAULT === true && FDLog.autoRecordEnabled() === true, 'auto-record defaults on');
+check(FDLog.autoRecordEnabled('0') === false && FDLog.autoRecordEnabled('1') === true, 'auto-record toggle parses stored values');
+
+let life = FDLog.applyAutoEvent({ autoRecord: true, recording: false, paused: false, live: false }, 'session-start');
+check(life.actions.start && life.state.recording && life.state.live, 'session start auto-records when enabled');
+life = FDLog.applyAutoEvent(life.state, 'user-stop');
+check(life.actions.stop && life.actions.save && !life.state.recording && life.state.paused, 'manual stop pauses the current run');
+life = FDLog.applyAutoEvent(life.state, 'session-start');
+check(life.actions.start && life.state.recording && !life.state.paused, 'a new session clears pause and auto-records again');
+life = FDLog.applyAutoEvent(life.state, 'session-end');
+check(life.actions.stop && life.actions.save && !life.state.recording && !life.state.live, 'session end auto-saves the run');
+
+let pausedLive = FDLog.applyAutoEvent({ autoRecord: true, recording: true, paused: false, live: true }, 'user-stop');
+const stayPaused = FDLog.applyAutoEvent(pausedLive.state, 'auto-on');
+check(!stayPaused.actions.start && stayPaused.state.paused && !stayPaused.state.recording, 'pause stays in effect until Start or a new session');
+const resumed = FDLog.applyAutoEvent(pausedLive.state, 'user-start');
+check(resumed.actions.start && resumed.state.recording && !resumed.state.paused, 'manual Start resumes recording');
+
+const manualOnly = FDLog.applyAutoEvent({ autoRecord: false, recording: false, paused: false, live: false }, 'session-start');
+check(!manualOnly.actions.start && !manualOnly.state.recording, 'auto-record off leaves session start idle');
+const manualStart = FDLog.applyAutoEvent(Object.assign({}, manualOnly.state, { live: true }), 'user-start');
+check(manualStart.actions.start && manualStart.state.recording, 'manual Start still works when auto-record is off');
+
+const empty = FDLog.finishSession(FDLog.startSession({ model: 'ND96850', power: 'trail', version: 'v20', source: 'demo' }, 50), 80);
+check(!FDLog.shouldSaveLog(empty) && !FDLog.shouldSaveLog(null) && FDLog.shouldSaveLog(named), 'zero-sample sessions are not saved');
+
+check(FDLog.RETAIN_MS === 7 * 24 * 60 * 60 * 1000, 'retention window is 7 days');
+const now = 1_800_000_000_000;
+const fresh = { id: 'fresh', started: now - FDLog.RETAIN_MS, sampleCount: 2, samples: [{ t: 1 }, { t: 2 }] };
+const stale = { id: 'stale', started: now - FDLog.RETAIN_MS - 1, sampleCount: 2, samples: [{ t: 1 }, { t: 2 }] };
+const recent = { id: 'recent', started: now - 60_000, sampleCount: 1, samples: [{ t: 1 }] };
+check(!FDLog.isExpired(fresh, now), 'a log exactly 7 days old is kept');
+check(FDLog.isExpired(stale, now), 'a log older than 7 days is expired');
+check(!FDLog.isExpired(recent, now), 'a recent log is kept');
+const pruned = FDLog.pruneExpired([fresh, stale, recent, empty], now);
+check(pruned.keep.map(x => x.id).sort().join(',') === 'fresh,recent', 'prune keeps logs that are 7 days old or newer');
+check(pruned.drop.some(x => x.id === 'stale') && pruned.drop.some(x => x === empty), 'prune deletes logs older than 7 days and empty sessions');
+
 (async () => {
   const store = FDLog.memoryStore();
   await store.put(named);
@@ -124,7 +162,14 @@ check(FDLog.throttleDepth(0xE8, 0x03) === 1000, 'throttle depth is little-endian
   check((await store.get(named.id)).name === 'Renamed run', 'rename persists in the store');
   await store.remove(named.id);
   check((await store.list()).length === 0, 'delete removes one log');
-  await store.put(named);
+  const current = Object.assign({}, named, { started: now - 1000, ended: now });
+  await store.put(current);
+  await store.put(Object.assign({}, stale, { id: 'old-run', name: 'Old run', samples: named.samples, sampleCount: named.sampleCount }));
+  const before = await store.list();
+  const plan = FDLog.pruneExpired(before, now);
+  for (const item of plan.drop) await store.remove(item.id);
+  const after = await store.list();
+  check(after.length === 1 && after[0].id === current.id, 'store prune keeps the in-window run and drops the expired one');
   await store.clear();
   check((await store.list()).length === 0 && (await store.get(named.id)) == null, 'clear removes every log');
   console.log('ok ' + n + ' checks');

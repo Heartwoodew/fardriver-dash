@@ -128,7 +128,8 @@ button.rec.on{background:#ff5a5a;color:#1a0505}
 
 <section id="t-dash" class="tab on">
   <div class="row"><button class="rec" id="btRec" type="button">Start recording</button></div>
-  <p class="note" id="recmsg">Records live telemetry at 8 Hz. Works in Demo mode and on a real Bluetooth connection.</p>
+  <label class="chk"><input type="checkbox" id="autorec" checked> Auto-record every run</label>
+  <p class="note" id="recmsg">Auto-record is on. Demo mode or a Bluetooth connection starts a log, and the run is saved when the session ends.</p>
   <div class="big">
     <div class="v" id="speed">0</div>
     <div class="u"><span id="rpm">0</span> rpm · Gear <span id="gear">-</span> <span id="dir"></span> · km/h</div>
@@ -202,11 +203,12 @@ button.rec.on{background:#ff5a5a;color:#1a0505}
 <section id="t-log" class="tab">
   <h2>Logs</h2>
   <div id="loglistwrap">
-    <p class="note" id="logempty">No saved runs yet. Start Demo mode or connect BLE, then tap Start recording.</p>
+    <p class="note" id="logempty">No saved runs yet. Auto-record starts when Demo mode or a Bluetooth connection goes live.</p>
     <div id="loglist"></div>
     <div class="stack">
       <button id="btLogClear" type="button">Clear all logs</button>
     </div>
+    <p class="note" id="logretain">Logs auto-delete after 7 days.</p>
     <p class="note" id="logmsg"></p>
   </div>
   <div id="logdetail" hidden>

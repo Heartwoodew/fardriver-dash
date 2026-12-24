@@ -321,7 +321,10 @@ check(app.includes('requestAnimationFrame') && app.includes('function queueRende
 check(app.includes('demoParams') && app.includes('demoUsed=true'), 'demo mode fills param blocks for map inspection');
 check(html.includes('data-t="log"') && html.includes('id="btRec"') && html.includes('id="t-log"'), 'datalog tab and record button');
 check(html.includes('id="recbar"') && html.includes('Export CSV'), 'recording indicator and CSV export');
+check(html.includes('id="autorec"') && html.includes('Logs auto-delete after 7 days.'), 'auto-record toggle and retention note');
 check(app.includes('FDLog.pushSample') && app.includes('createBrowserStore') && app.includes('indexedDB.open'), 'app records and persists logs');
+check(app.includes('maybeAutoStart') && app.includes('maybeAutoStop') && app.includes('pruneExpiredLogs') && app.includes('FDLog.shouldSaveLog'), 'app auto-records sessions and prunes old logs');
+check(app.includes('if(S.v==null&&S.a==null)return') && app.includes('0xDB:38') && app.includes('demoTick();demo=setInterval'), 'recording waits for live telemetry');
 check(app.includes('FDLog.phaseCurrent') && app.includes('FDLog.throttleDepth'), 'phase current and throttle are decoded for logs');
 check(fs.existsSync(path.join(root, 'datalog.js')), 'datalog helper is present');
 

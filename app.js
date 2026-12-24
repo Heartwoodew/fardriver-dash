@@ -16,6 +16,7 @@ let connected=false,bleBusy=false,helloIv=null,transportNote='';
 let busy=false,ramVerified=false,applied=null,lastBackup=null,armedKey=null,armedRestore=null,armedSave=false;
 let originalBackup=null,originalCaptured=false,wroteThisConn=false,demoUsed=false;
 let recording=false,recSession=null,recIv=null,recStore=null,openLog=null,chartScrub=null;
+let autoRecord=FDLog.autoRecordEnabled(localStorage.fd_autorecord),recPaused=false;
 const chartOn={a:true,pa:true,v:true,rpm:false,kmh:true,ct:true,mt:true};
 const rawLog=[];
 const UUID={
@@ -200,7 +201,7 @@ function demoTick(){t+=0.1;const c=cfg();const pv=PACK[c.pack]||PACK[72];const t
  feed(frame(0xF4,[55+Math.round(thr*20),0,0,72]));
 }
 function demoWord(addr,fallback){
- const known={0x0B:0x1A40,0x14:0x1204,0x15:5000,0x16:8000,0x17:720,0x19:400,0x1A:0x0011,0x1F:600,0x26:400,0x27:800,0x28:2000,0x29:700,0x2A:3600,0x2B:24,0x2D:800,0x2F:18,0x30:8,0x31:12,0x32:0x4040,0x33:0x4040,0xBE:0x1101};
+ const known={0x0B:0x1A40,0x14:0x1204,0x15:5000,0x16:8000,0x17:720,0x19:400,0x1A:0x0011,0x1F:600,0x26:400,0x27:800,0x28:2000,0x29:700,0x2A:3600,0x2B:24,0x2D:800,0x2F:18,0x30:8,0x31:12,0x32:0x4040,0x33:0x4040,0xBE:0x1101,0xDB:38,0xF4:55,0xF5:72<<8};
  return known[addr]!=null?known[addr]:fallback;
 }
 function demoParams(){
@@ -210,8 +211,8 @@ function demoParams(){
   feed(frame(block,data));
  });
 }
-$('btDemo').onclick=()=>{if(demo){clearInterval(demo);demo=null;$('status').textContent=connected?($('status').dataset.name||'Connected'):'Disconnected';$('status').className=connected?'badge ok':'badge';$('btDemo').textContent='Demo mode';if(recording&&!connected)stopRecording('Demo stopped. Run saved.');return}
- demoUsed=true;demoParams();demoParams();demo=setInterval(demoTick,100);if(!connected){$('status').textContent='DEMO';$('status').className='badge demo'}$('btDemo').textContent='Stop demo'};
+$('btDemo').onclick=()=>{if(demo){clearInterval(demo);demo=null;$('status').textContent=connected?($('status').dataset.name||'Connected'):'Disconnected';$('status').className=connected?'badge ok':'badge';$('btDemo').textContent='Demo mode';if(!connected)maybeAutoStop('Demo stopped. Run saved.');return}
+ demoUsed=true;demoParams();demoParams();demoTick();demo=setInterval(demoTick,100);if(!connected){$('status').textContent='DEMO';$('status').className='badge demo'}$('btDemo').textContent='Stop demo';maybeAutoStart()};
 
 const CB={0:'unknown CoreBluetooth error',1:'invalid parameters',2:'operation cancelled / no device selected (or invalid handle)',3:'device not connected',5:'operation cancelled',6:'connection timed out',7:'device disconnected',8:'UUID not allowed',10:'connection failed',11:'connection limit reached (dongle busy?)',13:'operation not supported',14:'pairing removed',15:'encryption timed out'};
 function bleErr(e){const raw={type:typeof e,name:e&&e.name,message:e&&e.message,code:e&&e.code,str:String(e)};try{raw.json=JSON.stringify(e)}catch(_){}
@@ -294,7 +295,7 @@ function stopLink(reason){
  $('btSave').disabled=true;
  if(!demo){$('status').textContent=reason||'Disconnected';$('status').className='badge'}
  updateButtons();
- if(recording&&!demo)stopRecording('Connection lost. Run saved.');
+ if(!demo)maybeAutoStop('Connection lost. Run saved.');
 }
 async function findWriter(gatt){
  const pairs=[[UUID.FFF0,UUID.FFF1,'FFF0/FFF1'],[UUID.FFE0,UUID.FFEC,'FFE0/FFEC']];
@@ -326,7 +327,7 @@ $('btConnect').onclick=async()=>{
   window.__rdo=opts;let dev;
   try{dev=await navigator.bluetooth.requestDevice(opts)}catch(e){let av=null;try{av=navigator.bluetooth.getAvailability?await navigator.bluetooth.getAvailability():null}catch(_){}
    if(av===false)throw new Error('Bluetooth is off or unavailable.');throw e}
-  if(demo){clearInterval(demo);demo=null;$('btDemo').textContent='Demo mode'}
+  if(demo){clearInterval(demo);demo=null;$('btDemo').textContent='Demo mode';if(recording)await stopRecording('Demo stopped. Run saved.',{auto:true,stay:true})}
   clearCap();
   $('status').textContent='Connecting…';const g=await dev.gatt.connect();
   const writer=await findWriter(g);
@@ -353,6 +354,7 @@ $('btConnect').onclick=async()=>{
   window.__bleIv=setInterval(showBle,500);showBle();
   if(writeChar)startHello();else rawLog.push('Writes disabled: '+transportNote);
   detected=null;asked=false;
+  maybeAutoStart();
   dev.addEventListener('gattserverdisconnected',()=>stopLink('Disconnected'));
  }catch(e){bleBusy=false;connected=false;$('status').textContent='Error';$('status').className='badge';bleErr(e)}
 };
@@ -676,6 +678,7 @@ function paintRec(){
 }
 function sampleNow(){
  if(!recording||!recSession)return;
+ if(S.v==null&&S.a==null)return;
  FDLog.pushSample(recSession,liveSample(),Date.now());
  paintRec();
 }
@@ -747,10 +750,18 @@ async function createBrowserStore(){
  }
 }
 async function trimOldLogs(store){
+ await pruneExpiredLogs(store);
  const list=await store.list();
- if(list.length<=FDLog.MAX_LOGS)return;
+ if(list.length<=FDLog.MAX_LOGS)return list;
  const extra=list.slice(FDLog.MAX_LOGS);
  for(const item of extra)await store.remove(item.id);
+ return store.list();
+}
+async function pruneExpiredLogs(store){
+ const list=await store.list();
+ const plan=FDLog.pruneExpired(list,Date.now());
+ for(const item of plan.drop)await store.remove(item.id);
+ return plan.drop.length;
 }
 function peakText(v,digits,unit){
  if(v==null||!Number.isFinite(v))return '—';
@@ -771,6 +782,7 @@ function peakCards(peaks){
 }
 async function renderLogList(){
  const store=await openLogStore();
+ await pruneExpiredLogs(store);
  const list=await store.list();
  const host=$('loglist');
  if($('logempty'))$('logempty').hidden=list.length>0;
@@ -867,32 +879,48 @@ function scrubFromEvent(ev){
  chartScrub=Math.round(ratio*(openLog.samples.length-1));
  drawChart();paintScrub();
 }
-async function startRecording(){
+function autoState(){return{autoRecord:autoRecord,recording:recording,paused:recPaused,live:liveReady()}}
+function maybeAutoStart(){
+ const plan=FDLog.applyAutoEvent(autoState(),'session-start');
+ recPaused=plan.state.paused;
+ if(plan.actions.start)startRecording({auto:true});
+}
+function maybeAutoStop(note){
+ const plan=FDLog.applyAutoEvent(autoState(),'session-end');
+ recPaused=plan.state.paused;
+ if(plan.actions.stop)stopRecording(note,{auto:true});
+}
+async function startRecording(opts){
  if(recording)return;
  if(!liveReady()){$('recmsg').textContent='Start Demo mode or connect BLE before recording.';return}
+ recPaused=false;
  recSession=FDLog.startSession(recMeta(),Date.now());
  recording=true;
  sampleNow();
  if(recIv)clearInterval(recIv);
  recIv=setInterval(sampleNow,FDLog.SAMPLE_MS);
  paintRec();
- $('recmsg').textContent='Recording at 8 Hz. The red bar stays visible on every tab.';
+ $('recmsg').textContent=(opts&&opts.auto?'Auto-recording this run at 8 Hz.':'Recording at 8 Hz.')+' The red bar stays visible on every tab. Stop pauses this run.';
 }
-async function stopRecording(note){
+async function stopRecording(note,opts){
  if(!recording||!recSession)return;
  recording=false;
  if(recIv){clearInterval(recIv);recIv=null}
  const finished=FDLog.finishSession(recSession,Date.now());
  recSession=null;
  paintRec();
- if(!finished.sampleCount){$('recmsg').textContent='No samples were captured.';return}
+ if(!FDLog.shouldSaveLog(finished)){$('recmsg').textContent='No samples were captured, so nothing was saved.';return}
  try{
   const store=await openLogStore();
   await store.put(finished);
   await trimOldLogs(store);
   $('recmsg').textContent=(note||'Run saved.')+' '+finished.sampleCount+' samples.';
-  document.querySelector('nav button[data-t=log]').click();
-  await showLog(finished.id);
+  if(!(opts&&opts.stay)){
+   document.querySelector('nav button[data-t=log]').click();
+   await showLog(finished.id);
+  }else if($('t-log')&&$('t-log').classList.contains('on')){
+   showLogList();
+  }
  }catch(e){
   $('recmsg').textContent='Could not save the run in this browser.';
  }
@@ -905,7 +933,31 @@ async function deliverFile(file){
  return'downloaded';
 }
 
-$('btRec').onclick=()=>{if(recording)stopRecording('Run saved.');else startRecording()};
+$('btRec').onclick=()=>{
+ if(recording){
+  const plan=FDLog.applyAutoEvent(autoState(),'user-stop');
+  recPaused=plan.state.paused;
+  stopRecording('Recording paused. Run saved.');
+  return;
+ }
+ const plan=FDLog.applyAutoEvent(autoState(),'user-start');
+ recPaused=plan.state.paused;
+ if(plan.actions.start)startRecording();
+ else startRecording();
+};
+if($('autorec')){
+ $('autorec').checked=autoRecord;
+ $('autorec').onchange=()=>{
+  autoRecord=!!$('autorec').checked;
+  localStorage.fd_autorecord=autoRecord?'1':'0';
+  const plan=FDLog.applyAutoEvent(autoState(),autoRecord?'auto-on':'auto-off');
+  autoRecord=plan.state.autoRecord;
+  if(plan.actions.start)startRecording({auto:true});
+  $('recmsg').textContent=autoRecord
+   ?'Auto-record is on. Demo mode or a Bluetooth connection starts a log, and the run is saved when the session ends.'
+   :'Auto-record is off. Use Start recording when you want a log.';
+ };
+}
 $('btLogBack').onclick=()=>showLogList();
 $('btLogClear').onclick=async()=>{
  if(!confirm('Delete every saved log in this browser?'))return;
@@ -988,4 +1040,4 @@ syncProfileSelect();
 if(location.hash.includes('demo'))$('btDemo').click();
 if(location.hash.includes('prof')||location.hash.includes('map'))document.querySelector('nav button[data-t=map]').click();
 if(location.hash.includes('log'))document.querySelector('nav button[data-t=log]').click();
-openLogStore().then(()=>renderLogList()).catch(()=>{});
+openLogStore().then(store=>pruneExpiredLogs(store).then(()=>renderLogList())).catch(()=>{});

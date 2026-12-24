@@ -9,6 +9,8 @@
   const SAMPLE_MS = Math.round(1000 / SAMPLE_HZ);
   const MAX_SAMPLES = 28800; // 1 hour at 8 Hz before the first downsample
   const MAX_LOGS = 40;
+  const RETAIN_MS = 7 * 24 * 60 * 60 * 1000;
+  const AUTO_RECORD_DEFAULT = true;
   const STORE_VERSION = 1;
   const CSV_COLUMNS = Object.freeze([
     'timestamp', 'elapsed_s', 'voltage_v', 'battery_a', 'phase_a',
@@ -420,6 +422,89 @@
     return (lo & 255) | ((hi & 255) << 8);
   }
 
+  function logTime(log) {
+    if (!log || typeof log !== 'object') return null;
+    if (finite(log.started)) return log.started;
+    if (finite(log.ended)) return log.ended;
+    return null;
+  }
+
+  function isExpired(log, nowMs) {
+    const t = logTime(log);
+    if (!finite(nowMs) || t == null) return false;
+    return nowMs - t > RETAIN_MS;
+  }
+
+  function pruneExpired(logs, nowMs) {
+    const keep = [];
+    const drop = [];
+    (Array.isArray(logs) ? logs : []).forEach(log => {
+      if (isExpired(log, nowMs) || !shouldSaveLog(log)) drop.push(log);
+      else keep.push(log);
+    });
+    return { keep: keep, drop: drop };
+  }
+
+  function shouldSaveLog(log) {
+    if (!log || typeof log !== 'object') return false;
+    const n = Array.isArray(log.samples) ? log.samples.length : Number(log.sampleCount);
+    return Number.isFinite(n) && n > 0;
+  }
+
+  function autoRecordEnabled(value) {
+    if (value == null || value === '') return AUTO_RECORD_DEFAULT;
+    if (value === false || value === 0 || value === '0' || value === 'off') return false;
+    return true;
+  }
+
+  function applyAutoEvent(state, event) {
+    const s = {
+      autoRecord: autoRecordEnabled(state && state.autoRecord),
+      recording: !!(state && state.recording),
+      paused: !!(state && state.paused),
+      live: !!(state && state.live)
+    };
+    const actions = { start: false, stop: false, save: false };
+    if (event === 'session-start') {
+      s.live = true;
+      s.paused = false;
+      if (s.autoRecord && !s.recording) {
+        s.recording = true;
+        actions.start = true;
+      }
+    } else if (event === 'session-end') {
+      s.live = false;
+      s.paused = false;
+      if (s.recording) {
+        s.recording = false;
+        actions.stop = true;
+        actions.save = true;
+      }
+    } else if (event === 'user-stop') {
+      s.paused = true;
+      if (s.recording) {
+        s.recording = false;
+        actions.stop = true;
+        actions.save = true;
+      }
+    } else if (event === 'user-start') {
+      s.paused = false;
+      if (s.live && !s.recording) {
+        s.recording = true;
+        actions.start = true;
+      }
+    } else if (event === 'auto-off') {
+      s.autoRecord = false;
+    } else if (event === 'auto-on') {
+      s.autoRecord = true;
+      if (s.live && !s.paused && !s.recording) {
+        s.recording = true;
+        actions.start = true;
+      }
+    }
+    return { state: s, actions: actions };
+  }
+
   function memoryStore(seed) {
     const map = new Map();
     (seed || []).forEach(item => {
@@ -453,6 +538,8 @@
     SAMPLE_MS: SAMPLE_MS,
     MAX_SAMPLES: MAX_SAMPLES,
     MAX_LOGS: MAX_LOGS,
+    RETAIN_MS: RETAIN_MS,
+    AUTO_RECORD_DEFAULT: AUTO_RECORD_DEFAULT,
     STORE_VERSION: STORE_VERSION,
     CSV_COLUMNS: CSV_COLUMNS,
     emptyPeaks: emptyPeaks,
@@ -478,6 +565,12 @@
     defaultName: defaultName,
     phaseCurrent: phaseCurrent,
     throttleDepth: throttleDepth,
+    logTime: logTime,
+    isExpired: isExpired,
+    pruneExpired: pruneExpired,
+    shouldSaveLog: shouldSaveLog,
+    autoRecordEnabled: autoRecordEnabled,
+    applyAutoEvent: applyAutoEvent,
     memoryStore: memoryStore
   };
 
