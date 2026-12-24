@@ -4,7 +4,7 @@ Static Web Bluetooth dashboard for a Fardriver controller. Published on GitHub P
 
 https://heartwoodew.github.io/fardriver-dash/
 
-Version 19 adds Eco / Crawl / Trail / Full power presets for the **ND96850** (96 V class hardware, used here on a 72 V pack) and the **ND72450** (72 V, 200 A max line / 450 A max phase). Owner: Alex.
+Version 20 adds local datalogging. Eco / Crawl / Trail / Full power presets remain for the **ND96850** (96 V class hardware, used here on a 72 V pack) and the **ND72450** (72 V, 200 A max line / 450 A max phase). Owner: Alex.
 
 **Write path verified on other Fardriver firmware only; backup first. The write method is not yet tested on the ND72450.**
 
@@ -48,6 +48,14 @@ Restore original writes the saved original snapshot back to those same base-map 
 
 These addresses are never written: phase offset `0x0C`, throttle calibration `0x08`, over-voltage `0x25`, temperature limits `0x84`/`0x85`, the power and regen curves, the PIN store, and `0xD1`.
 
+## Datalog
+
+Start recording from the Dash tab after Demo mode or a real Bluetooth connection is live. The red REC bar stays visible on every tab and shows elapsed time and sample count. Samples are taken at 8 Hz. If a run grows past the in-memory cap, the log downsamples and keeps recording so a long trail run stays responsive.
+
+Completed runs are stored in this browser (IndexedDB, with a localStorage fallback). The Logs tab lists each run with date, duration, controller, power preset, sample count, and peak stats. Open a run to see peak cards and a touch chart, then export CSV or JSON. CSV filenames look like `fardriver-log-nd96850-trail-YYYYMMDD-HHMM.csv`.
+
+Datalogging only reads the live stream. It does not write controller settings.
+
 ## Speed
 
 Road speed uses motor rpm ÷ internal gearbox (default 2.37) ÷ reduction ratio ÷ diff × tyre circumference. Set the internal gearbox to 1 if the reduction ratio already includes it. Pole pairs default to 5 (QS165 60H).
@@ -56,6 +64,9 @@ Road speed uses motor rpm ÷ internal gearbox (default 2.37) ÷ reduction ratio 
 
 ```
 node test/frame.test.js
+node test/datalog.test.js
 ```
 
-The script checks the CRC, the verified word frame `AA C6 2F 2F 41 00 89 A0`, the hello frame, every ND96850 and ND72450 power preset, the never-write allowlist, and that the original-settings backup runs once on a full real capture and never from demo mode. Factory reset / PIN / other `88xx` payloads cannot be sent.
+The frame script checks the CRC, the verified word frame `AA C6 2F 2F 41 00 89 A0`, the hello frame, every ND96850 and ND72450 power preset, the never-write allowlist, and that the original-settings backup runs once on a full real capture and never from demo mode. Factory reset / PIN / other `88xx` payloads cannot be sent.
+
+The datalog script checks 8 Hz sampling, the sample cap, peak stats, CSV escaping and filenames, and storage serialization.

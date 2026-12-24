@@ -171,7 +171,7 @@ FD.PARAM_BLOCKS.forEach((b, i) => {
 check(FD.backupReady(caps).ok && FD.neededReady(caps).ok, 'full capture is ready');
 const backup = JSON.parse(JSON.stringify(FD.backupObject(caps, { device: 'test' })));
 check(FD.PARAM_BLOCKS.length === 31, '31 param blocks');
-check(backup.version === 'v19' && backup.coverage === '31/31', 'backup coverage');
+check(backup.version === 'v20' && backup.coverage === '31/31', 'backup coverage');
 const restored = FD.wordsFromBackup(backup);
 FD.BASE_ADDRS.forEach(addr => check(restored[addr] === caps[FD.blockOf(addr)].words[addr - FD.blockOf(addr)], 'backup word ' + addr));
 const restorePlan = FD.buildRestore(restored);
@@ -190,9 +190,9 @@ const root = path.join(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
 const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
-check(html.includes('app.js?v=19') && html.includes('protocol.js?v=19'), 'html cache version');
-check(sw.includes("fardash-v19") && !sw.includes('fardash-v18'), 'service worker cache');
-check(app.includes("APP_VER='v19'") && app.includes('sw.js?v=19') && !app.includes("APP_VER='v18'"), 'app version');
+check(html.includes('app.js?v=20') && html.includes('protocol.js?v=20') && html.includes('datalog.js?v=20'), 'html cache version');
+check(sw.includes("fardash-v20") && !sw.includes('fardash-v19'), 'service worker cache');
+check(app.includes("APP_VER='v20'") && app.includes('sw.js?v=20') && !app.includes("APP_VER='v19'"), 'app version');
 check(html.includes('Write path verified on other Fardriver firmware only; backup first.'), 'banner');
 check(app.includes('ND96850') && html.includes('ND96850'), 'ND96850 is in the app');
 check(html.includes('id="profile"') && html.includes('value="ND72450"') && html.includes('value="ND96850"'), 'profile selector');
@@ -319,6 +319,11 @@ check(app.includes("['ok_pp','ok_pack','ok_safe','ok_app']") && app.includes('De
 check(app.includes('saveCommandFrame') && app.indexOf('88 08') < 0, 'save stays on the 88 04 command');
 check(app.includes('requestAnimationFrame') && app.includes('function queueRender') && app.includes('paintNum'), 'telemetry uses rAF and skips unchanged values');
 check(app.includes('demoParams') && app.includes('demoUsed=true'), 'demo mode fills param blocks for map inspection');
+check(html.includes('data-t="log"') && html.includes('id="btRec"') && html.includes('id="t-log"'), 'datalog tab and record button');
+check(html.includes('id="recbar"') && html.includes('Export CSV'), 'recording indicator and CSV export');
+check(app.includes('FDLog.pushSample') && app.includes('createBrowserStore') && app.includes('indexedDB.open'), 'app records and persists logs');
+check(app.includes('FDLog.phaseCurrent') && app.includes('FDLog.throttleDepth'), 'phase current and throttle are decoded for logs');
+check(fs.existsSync(path.join(root, 'datalog.js')), 'datalog helper is present');
 
 const EXPECT = {
   ND96850: {

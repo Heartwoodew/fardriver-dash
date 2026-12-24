@@ -1,4 +1,4 @@
-const APP_VER='v19';
+const APP_VER='v20';
 // Fardriver Dash. Keep-alive is only the hello frame. Every other write goes through FD.takeWrite.
 const $=id=>document.getElementById(id);
 const FAULTS=[
@@ -7,7 +7,7 @@ const FAULTS=[
 const PACK={48:{vmin:39,vmax:58.8},72:{vmin:60,vmax:84}};
 function detectPack(v){if(!Number.isFinite(v))return null;if(v>=36&&v<=58.8)return'48';if(v>=62&&v<=88)return'72';return null}
 let detected=null,asked=false;
-const S={v:null,a:null,raw:0,gear:null,fwd:0,rev:0,brake:0,ct:null,mt:null,soc:null,faults:[],pk:0};
+const S={v:null,a:null,pa:null,thr:null,raw:0,gear:null,fwd:0,rev:0,brake:0,ct:null,mt:null,soc:null,faults:[],pk:0};
 const CAP={};
 let capGen=0;
 const session={active:false,allow:null,expectHex:null};
@@ -15,6 +15,8 @@ let writeChar=null,writeMethod=null,writeChain=Promise.resolve();
 let connected=false,bleBusy=false,helloIv=null,transportNote='';
 let busy=false,ramVerified=false,applied=null,lastBackup=null,armedKey=null,armedRestore=null,armedSave=false;
 let originalBackup=null,originalCaptured=false,wroteThisConn=false,demoUsed=false;
+let recording=false,recSession=null,recIv=null,recStore=null,openLog=null,chartScrub=null;
+const chartOn={a:true,pa:true,v:true,rpm:false,kmh:true,ct:true,mt:true};
 const rawLog=[];
 const UUID={
  FFF0:'0000fff0-0000-1000-8000-00805f9b34fb',
@@ -141,7 +143,8 @@ function parse(p){
  remember(addr,id,p,d.slice(0,12));
  if(addr===0xE2){S.fwd=d[0]&1;S.rev=d[0]>>1&1;S.gear=((d[0]>>2)&3)+1;S.raw=i16(d[6],d[7]);
   const bits=d[2]|d[3]<<8;S.brake=bits>>15&1;S.faults=FAULTS.filter((f,i)=>f&&(bits>>i&1));}
- else if(addr===0xE8){S.v=(d[0]|d[1]<<8)/10;autoPack(S.v);S.a=i16(d[4],d[5])/4}
+ else if(addr===0xE8){S.v=(d[0]|d[1]<<8)/10;autoPack(S.v);S.a=i16(d[4],d[5])/4;S.thr=FDLog.throttleDepth(d[10],d[11])}
+ else if(addr===0xEE){S.pa=FDLog.phaseCurrent(d[4],d[5],d[6])}
  else if(addr===0xD6)S.ct=i16(d[10],d[11]);
  else if(addr===0xF4){S.mt=i16(d[0],d[1]);S.soc=d[3]}
  queueRender();
@@ -189,8 +192,10 @@ function frame(addr,d){const id=FD.ADDR.indexOf(addr);const p=new Array(16).fill
 function demoTick(){t+=0.1;const c=cfg();const pv=PACK[c.pack]||PACK[72];const thr=(Math.sin(t/3)+1)/2;const amps=Math.round((thr*c.bms*0.9-(thr<0.15?15:0))*4);
  const v=Math.round(((pv.vmax+pv.vmin)/2+0.5-thr*2)*10);const raw=Math.round(thr*20000);
  const fault=(Math.floor(t)%30>26)?0x40:0;
+ const thrRaw=Math.round(thr*1000);const phaseA=Math.max(0,amps/4)*1.55;const phaseRaw=Math.round((phaseA/1.953125)*(phaseA/1.953125));
  feed(frame(0xE2,[0x01|(2<<2),0,fault,0,0,0,raw,raw>>8]));
- feed(frame(0xE8,[v,v>>8,0,0,amps,amps>>8]));
+ feed(frame(0xE8,[v,v>>8,0,0,amps,amps>>8,0,0,0,0,thrRaw,thrRaw>>8]));
+ feed(frame(0xEE,[0,0,0,0,(phaseRaw>>16)&255,(phaseRaw>>8)&255,phaseRaw&255,0,0,0,0,0]));
  feed(frame(0xD6,[0,0,0,0,0,0,0,0,0,0,38+Math.round(thr*10),0]));
  feed(frame(0xF4,[55+Math.round(thr*20),0,0,72]));
 }
@@ -205,7 +210,7 @@ function demoParams(){
   feed(frame(block,data));
  });
 }
-$('btDemo').onclick=()=>{if(demo){clearInterval(demo);demo=null;$('status').textContent=connected?($('status').dataset.name||'Connected'):'Disconnected';$('status').className=connected?'badge ok':'badge';$('btDemo').textContent='Demo mode';return}
+$('btDemo').onclick=()=>{if(demo){clearInterval(demo);demo=null;$('status').textContent=connected?($('status').dataset.name||'Connected'):'Disconnected';$('status').className=connected?'badge ok':'badge';$('btDemo').textContent='Demo mode';if(recording&&!connected)stopRecording('Demo stopped. Run saved.');return}
  demoUsed=true;demoParams();demoParams();demo=setInterval(demoTick,100);if(!connected){$('status').textContent='DEMO';$('status').className='badge demo'}$('btDemo').textContent='Stop demo'};
 
 const CB={0:'unknown CoreBluetooth error',1:'invalid parameters',2:'operation cancelled / no device selected (or invalid handle)',3:'device not connected',5:'operation cancelled',6:'connection timed out',7:'device disconnected',8:'UUID not allowed',10:'connection failed',11:'connection limit reached (dongle busy?)',13:'operation not supported',14:'pairing removed',15:'encryption timed out'};
@@ -289,6 +294,7 @@ function stopLink(reason){
  $('btSave').disabled=true;
  if(!demo){$('status').textContent=reason||'Disconnected';$('status').className='badge'}
  updateButtons();
+ if(recording&&!demo)stopRecording('Connection lost. Run saved.');
 }
 async function findWriter(gatt){
  const pairs=[[UUID.FFF0,UUID.FFF1,'FFF0/FFF1'],[UUID.FFE0,UUID.FFEC,'FFE0/FFEC']];
@@ -638,14 +644,332 @@ if($('btOrig'))$('btOrig').onclick=async()=>{
  }
 };
 
+function liveReady(){return !!(demo||connected)}
+function liveSample(){
+ const c=cfg();
+ const rpm=FD.motorRpm(S.raw,c.pp,c.rf);
+ return{
+  v:S.v,a:S.a,pa:S.pa,rpm:rpm,kmh:FD.speedKmh(S.raw,c),thr:S.thr,ct:S.ct,mt:S.mt,soc:S.soc,
+  kw:S.v!=null&&S.a!=null?S.v*S.a/1000:null,gear:S.gear,rev:S.rev,brake:S.brake,faults:S.faults
+ };
+}
+function recMeta(){
+ const c=cfg();
+ const prof=FD.profileOf(c.model,c.power);
+ return{model:c.model,power:c.power,powerName:prof.powerName,version:APP_VER,source:connected&&!demo?'live':'demo'};
+}
+function paintRec(){
+ const bar=$('recbar'),btn=$('btRec');
+ if(!bar||!btn)return;
+ if(!recording||!recSession){
+  bar.classList.remove('on');
+  btn.classList.remove('on');
+  btn.textContent='Start recording';
+  return;
+ }
+ const elapsed=FDLog.formatDuration((Date.now()-recSession.started)/1000);
+ const text='REC '+elapsed+' · '+recSession.sampleCount+' samples';
+ bar.classList.add('on');
+ $('recstat').textContent=text;
+ btn.classList.add('on');
+ btn.textContent='Stop recording';
+}
+function sampleNow(){
+ if(!recording||!recSession)return;
+ FDLog.pushSample(recSession,liveSample(),Date.now());
+ paintRec();
+}
+async function openLogStore(){
+ if(recStore)return recStore;
+ recStore=await createBrowserStore();
+ return recStore;
+}
+function idbReq(req){return new Promise((resolve,reject)=>{req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error||new Error('IndexedDB request failed'))})}
+function openIdb(){
+ return new Promise((resolve,reject)=>{
+  if(!rootIndexedDb()){reject(new Error('IndexedDB unavailable'));return}
+  const req=indexedDB.open('fardash-logs',1);
+  req.onupgradeneeded=()=>{
+   const db=req.result;
+   if(!db.objectStoreNames.contains('runs'))db.createObjectStore('runs',{keyPath:'id'});
+  };
+  req.onsuccess=()=>resolve(req.result);
+  req.onerror=()=>reject(req.error||new Error('IndexedDB open failed'));
+ });
+}
+function rootIndexedDb(){try{return typeof indexedDB!=='undefined'&&!!indexedDB}catch(e){return false}}
+function localStore(){
+ const KEY='fd_logs_v20';
+ function read(){
+  try{const raw=localStorage[KEY];const arr=raw?JSON.parse(raw):[];return Array.isArray(arr)?arr.map(FDLog.deserializeLog).filter(Boolean):[]}catch(e){return[]}
+ }
+ function write(list){localStorage[KEY]=JSON.stringify(list.map(FDLog.serializeLog))}
+ return{
+  kind:'localStorage',
+  async list(){return read().sort((a,b)=>(b.started||0)-(a.started||0))},
+  async get(id){return read().find(x=>x.id===id)||null},
+  async put(log){const saved=FDLog.serializeLog(log);const list=read().filter(x=>x.id!==saved.id);list.push(saved);write(list);return saved},
+  async remove(id){write(read().filter(x=>x.id!==id))},
+  async clear(){write([])}
+ };
+}
+async function createBrowserStore(){
+ try{
+  const db=await openIdb();
+  return{
+   kind:'indexedDB',
+   async list(){
+    const tx=db.transaction('runs','readonly');
+    const rows=await idbReq(tx.objectStore('runs').getAll());
+    return (rows||[]).map(FDLog.deserializeLog).filter(Boolean).sort((a,b)=>(b.started||0)-(a.started||0));
+   },
+   async get(id){
+    const tx=db.transaction('runs','readonly');
+    return FDLog.deserializeLog(await idbReq(tx.objectStore('runs').get(id)));
+   },
+   async put(log){
+    const saved=FDLog.serializeLog(log);
+    const tx=db.transaction('runs','readwrite');
+    await idbReq(tx.objectStore('runs').put(saved));
+    return saved;
+   },
+   async remove(id){
+    const tx=db.transaction('runs','readwrite');
+    await idbReq(tx.objectStore('runs').delete(id));
+   },
+   async clear(){
+    const tx=db.transaction('runs','readwrite');
+    await idbReq(tx.objectStore('runs').clear());
+   }
+  };
+ }catch(e){
+  return localStore();
+ }
+}
+async function trimOldLogs(store){
+ const list=await store.list();
+ if(list.length<=FDLog.MAX_LOGS)return;
+ const extra=list.slice(FDLog.MAX_LOGS);
+ for(const item of extra)await store.remove(item.id);
+}
+function peakText(v,digits,unit){
+ if(v==null||!Number.isFinite(v))return '—';
+ return v.toFixed(digits)+(unit?' '+unit:'');
+}
+function peakCards(peaks){
+ const p=peaks||FDLog.emptyPeaks();
+ return[
+  ['Peak battery',peakText(p.peakBattA,1,'A')],
+  ['Peak phase',peakText(p.peakPhaseA,1,'A')],
+  ['Min voltage',peakText(p.minV,1,'V')],
+  ['Voltage sag',peakText(p.sagV,1,'V')],
+  ['Max controller',peakText(p.maxCt,0,'°C')],
+  ['Max motor',peakText(p.maxMt,0,'°C')],
+  ['Max RPM',peakText(p.maxRpm,0,'rpm')],
+  ['Max speed',peakText(p.maxKmh,1,'km/h')]
+ ].map(x=>'<div class="c"><div class="l">'+x[0]+'</div><div class="v">'+x[1]+'</div></div>').join('');
+}
+async function renderLogList(){
+ const store=await openLogStore();
+ const list=await store.list();
+ const host=$('loglist');
+ if($('logempty'))$('logempty').hidden=list.length>0;
+ if($('btLogClear'))$('btLogClear').disabled=!list.length;
+ host.innerHTML=list.map(log=>{
+  const sum=FDLog.logSummary(log);
+  const p=sum.peaks||{};
+  return '<button type="button" class="logitem" data-id="'+sum.id+'"><b>'+escapeHtml(sum.name)+'</b><div class="meta">'+sum.when+' · '+sum.duration+' · '+sum.sampleCount+' samples · '+(log.source==='live'?'Live':'Demo')+'</div><div class="peaks"><span>'+escapeHtml(sum.badge)+'</span><span>Peak '+peakText(p.peakBattA,0,'A')+' batt</span><span>Peak '+peakText(p.peakPhaseA,0,'A')+' phase</span><span>Min '+peakText(p.minV,1,'V')+'</span><span>Max '+peakText(p.maxCt,0,'°C')+' / '+peakText(p.maxMt,0,'°C')+'</span></div></button>';
+ }).join('');
+ host.querySelectorAll('.logitem').forEach(b=>b.onclick=()=>showLog(b.dataset.id));
+}
+function escapeHtml(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function showLogList(){
+ openLog=null;chartScrub=null;
+ if($('loglistwrap'))$('loglistwrap').hidden=false;
+ if($('logdetail'))$('logdetail').hidden=true;
+ renderLogList();
+}
+async function showLog(id){
+ const store=await openLogStore();
+ const log=await store.get(id);
+ if(!log){showLogList();return}
+ openLog=log;chartScrub=log.samples.length?log.samples.length-1:null;
+ $('loglistwrap').hidden=true;
+ $('logdetail').hidden=false;
+ $('logtitle').textContent=log.name;
+ $('logmeta').textContent=FDLog.formatWhen(log.started)+' · '+FDLog.formatDuration(log.durationS)+' · '+log.sampleCount+' samples · '+(log.model||'')+' · '+(log.powerName||log.power||'')+' · '+(log.source==='live'?'Live':'Demo')+' · '+log.version+(log.capped?' · downsampled':'');
+ $('logpeaks').innerHTML=peakCards(log.peaks);
+ paintChanButtons();
+ drawChart();
+ paintScrub();
+}
+function paintChanButtons(){
+ const labels={a:'Battery A',pa:'Phase A',v:'Voltage',rpm:'RPM',kmh:'Speed',ct:'Ctrl °C',mt:'Motor °C'};
+ $('logchans').innerHTML=Object.keys(labels).map(k=>'<button type="button" data-ch="'+k+'" class="'+(chartOn[k]?'on':'')+'">'+labels[k]+'</button>').join('');
+ $('logchans').querySelectorAll('button').forEach(b=>b.onclick=()=>{chartOn[b.dataset.ch]=!chartOn[b.dataset.ch];paintChanButtons();drawChart()});
+}
+function drawChart(){
+ const canvas=$('logchart');
+ if(!canvas||!openLog)return;
+ const rect=canvas.getBoundingClientRect();
+ const dpr=Math.max(1,window.devicePixelRatio||1);
+ const w=Math.max(280,Math.floor(rect.width||canvas.clientWidth||320));
+ const h=Math.max(180,Math.floor(rect.height||220));
+ canvas.width=Math.floor(w*dpr);canvas.height=Math.floor(h*dpr);
+ const ctx=canvas.getContext('2d');
+ ctx.setTransform(dpr,0,0,dpr,0,0);
+ ctx.clearRect(0,0,w,h);
+ const samples=openLog.samples||[];
+ if(!samples.length){ctx.fillStyle='#8a97a8';ctx.fillText('No samples in this run.',12,24);return}
+ const pad={l:8,r:8,t:10,b:18};
+ const colors={a:'#3fd07a',pa:'#5ab0ff',v:'#e0b15a',rpm:'#d4b45a',kmh:'#c084fc',ct:'#ff7a7a',mt:'#fb7185'};
+ const keys=Object.keys(chartOn).filter(k=>chartOn[k]);
+ keys.forEach(key=>{
+  let min=Infinity,max=-Infinity;
+  samples.forEach(s=>{const v=s[key];if(v==null||!Number.isFinite(v))return;if(v<min)min=v;if(v>max)max=v});
+  if(!Number.isFinite(min)||!Number.isFinite(max))return;
+  if(min===max){min-=1;max+=1}
+  ctx.beginPath();
+  ctx.strokeStyle=colors[key]||'#e8eef5';
+  ctx.lineWidth=1.6;
+  let started=false;
+  const step=Math.max(1,Math.floor(samples.length/Math.max(80,w)));
+  for(let i=0;i<samples.length;i+=step){
+   const v=samples[i][key];
+   if(v==null||!Number.isFinite(v)){started=false;continue}
+   const x=pad.l+(samples.length===1?0:i/(samples.length-1))*(w-pad.l-pad.r);
+   const y=pad.t+(1-(v-min)/(max-min))*(h-pad.t-pad.b);
+   if(!started){ctx.moveTo(x,y);started=true}else ctx.lineTo(x,y);
+  }
+  ctx.stroke();
+ });
+ if(chartScrub!=null&&samples[chartScrub]){
+  const x=pad.l+(samples.length===1?0:chartScrub/(samples.length-1))*(w-pad.l-pad.r);
+  ctx.strokeStyle='#e8eef5';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(x,pad.t);ctx.lineTo(x,h-pad.b);ctx.stroke();
+ }
+ ctx.fillStyle='#8a97a8';ctx.font='12px system-ui,sans-serif';
+ ctx.fillText('0s',pad.l,h-4);
+ const last=samples[samples.length-1];
+ ctx.fillText(FDLog.formatDuration(last&&last.e||openLog.durationS),w-42,h-4);
+}
+function paintScrub(){
+ if(!openLog||chartScrub==null||!openLog.samples[chartScrub]){$('logscrub').textContent='Drag the chart to inspect a sample.';return}
+ const s=openLog.samples[chartScrub];
+ const n=(x,d,u)=>x==null||!Number.isFinite(x)?'—':x.toFixed(d)+u;
+ $('logscrub').textContent=FDLog.formatDuration(s.e)+' · '+n(s.v,1,' V')+' · '+n(s.a,1,' A batt')+' · '+n(s.pa,1,' A phase')+' · '+n(s.kmh,1,' km/h')+' · '+n(s.rpm,0,' rpm')+' · '+n(s.ct,0,' °C ctrl')+' · '+n(s.mt,0,' °C motor')+(s.soc!=null?' · SOC '+s.soc+'%':'')+(s.thr!=null?' · thr '+s.thr:'');
+}
+function scrubFromEvent(ev){
+ if(!openLog||!openLog.samples.length)return;
+ const canvas=$('logchart');
+ const rect=canvas.getBoundingClientRect();
+ const x=('touches'in ev&&ev.touches[0]?ev.touches[0].clientX:ev.clientX)-rect.left;
+ const ratio=Math.max(0,Math.min(1,x/Math.max(1,rect.width)));
+ chartScrub=Math.round(ratio*(openLog.samples.length-1));
+ drawChart();paintScrub();
+}
+async function startRecording(){
+ if(recording)return;
+ if(!liveReady()){$('recmsg').textContent='Start Demo mode or connect BLE before recording.';return}
+ recSession=FDLog.startSession(recMeta(),Date.now());
+ recording=true;
+ sampleNow();
+ if(recIv)clearInterval(recIv);
+ recIv=setInterval(sampleNow,FDLog.SAMPLE_MS);
+ paintRec();
+ $('recmsg').textContent='Recording at 8 Hz. The red bar stays visible on every tab.';
+}
+async function stopRecording(note){
+ if(!recording||!recSession)return;
+ recording=false;
+ if(recIv){clearInterval(recIv);recIv=null}
+ const finished=FDLog.finishSession(recSession,Date.now());
+ recSession=null;
+ paintRec();
+ if(!finished.sampleCount){$('recmsg').textContent='No samples were captured.';return}
+ try{
+  const store=await openLogStore();
+  await store.put(finished);
+  await trimOldLogs(store);
+  $('recmsg').textContent=(note||'Run saved.')+' '+finished.sampleCount+' samples.';
+  document.querySelector('nav button[data-t=log]').click();
+  await showLog(finished.id);
+ }catch(e){
+  $('recmsg').textContent='Could not save the run in this browser.';
+ }
+}
+async function deliverFile(file){
+ if(navigator.canShare&&navigator.canShare({files:[file]})){
+  try{await navigator.share({files:[file],title:file.name});return'shared'}catch(e){if(e&&e.name==='AbortError'){anchorDownload(file);return'saved'}}
+ }
+ anchorDownload(file);
+ return'downloaded';
+}
+
+$('btRec').onclick=()=>{if(recording)stopRecording('Run saved.');else startRecording()};
+$('btLogBack').onclick=()=>showLogList();
+$('btLogClear').onclick=async()=>{
+ if(!confirm('Delete every saved log in this browser?'))return;
+ const store=await openLogStore();
+ await store.clear();
+ $('logmsg').textContent='All logs cleared.';
+ showLogList();
+};
+$('btLogRename').onclick=async()=>{
+ if(!openLog)return;
+ const name=prompt('Rename this run',openLog.name);
+ if(name==null)return;
+ const trimmed=String(name).trim();
+ if(!trimmed)return;
+ openLog.name=trimmed.slice(0,80);
+ const store=await openLogStore();
+ await store.put(openLog);
+ $('logtitle').textContent=openLog.name;
+};
+$('btLogDelete').onclick=async()=>{
+ if(!openLog)return;
+ if(!confirm('Delete this log?'))return;
+ const store=await openLogStore();
+ await store.remove(openLog.id);
+ showLogList();
+};
+$('btLogCsv').onclick=async()=>{
+ if(!openLog)return;
+ const file=new File([FDLog.toCsv(openLog)],FDLog.csvFilename(openLog),{type:'text/csv'});
+ const how=await deliverFile(file);
+ $('logscrub').textContent='CSV '+how+': '+file.name;
+};
+$('btLogJson').onclick=async()=>{
+ if(!openLog)return;
+ const file=new File([JSON.stringify(FDLog.serializeLog(openLog),null,1)],FDLog.jsonFilename(openLog),{type:'application/json'});
+ const how=await deliverFile(file);
+ $('logscrub').textContent='JSON '+how+': '+file.name;
+};
+(function bindChart(){
+ const canvas=$('logchart');
+ if(!canvas)return;
+ let dragging=false;
+ const start=ev=>{dragging=true;scrubFromEvent(ev);ev.preventDefault()};
+ const move=ev=>{if(!dragging)return;scrubFromEvent(ev);ev.preventDefault()};
+ const end=()=>{dragging=false};
+ canvas.addEventListener('pointerdown',start);
+ canvas.addEventListener('pointermove',move);
+ window.addEventListener('pointerup',end);
+ canvas.addEventListener('touchstart',start,{passive:false});
+ canvas.addEventListener('touchmove',move,{passive:false});
+ window.addEventListener('touchend',end);
+ window.addEventListener('resize',()=>{if(openLog)drawChart()});
+})();
+setInterval(paintRec,250);
+
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
  document.querySelectorAll('.tab').forEach(x=>x.classList.remove('on'));
  document.querySelectorAll('nav button').forEach(x=>x.classList.remove('on'));
  $('t-'+b.dataset.t).classList.add('on');
  b.classList.add('on');
  if(b.dataset.t==='map')renderMap();
+ if(b.dataset.t==='log'){if(openLog)showLog(openLog.id);else showLogList()}
 });
-if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js?v=19').catch(()=>{});
+if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js?v=20').catch(()=>{});
 $('ver').textContent=APP_VER;
 $('bleflt').checked=localStorage.fd_bleflt==='1';
 $('bleflt').onchange=()=>localStorage.fd_bleflt=$('bleflt').checked?'1':'0';
@@ -663,3 +987,5 @@ updateButtons();
 syncProfileSelect();
 if(location.hash.includes('demo'))$('btDemo').click();
 if(location.hash.includes('prof')||location.hash.includes('map'))document.querySelector('nav button[data-t=map]').click();
+if(location.hash.includes('log'))document.querySelector('nav button[data-t=log]').click();
+openLogStore().then(()=>renderLogList()).catch(()=>{});
