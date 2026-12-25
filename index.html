@@ -8,30 +8,43 @@
 <meta name="theme-color" content="#0b0f14">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon.svg">
+<script>try{if(localStorage.fd_theme==='light'){document.documentElement.dataset.theme='light';document.querySelector('meta[name=theme-color]').content='#f4f7fb'}}catch(e){}</script>
 <style>
 :root{
   --bg:#0b0f14;--card:#151c25;--elev:#1b2430;--line:#2a3646;
   --fg:#e8eef5;--mut:#8a97a8;--ok:#3fd07a;--okbg:#1d5a37;
   --warn:#e0b15a;--warnbg:#3a2a10;--bad:#ff7a7a;--badbg:#4a1a1a;
   --demo:#d4b45a;--demobg:#5a4a1d;--tap:44px;--r:16px;
+  --nav:#10161e;--btn:#243040;--in:#243040;--on:#163524;
   --safe-b:env(safe-area-inset-bottom);--safe-t:env(safe-area-inset-top);
 }
+html[data-theme=light]{
+  --bg:#f4f7fb;--card:#ffffff;--elev:#eef3f8;--line:#1b2836;
+  --fg:#0b1220;--mut:#334155;--ok:#0b7a38;--okbg:#c8f0d6;
+  --warn:#8a5a00;--warnbg:#ffe7b0;--bad:#b42318;--badbg:#ffd4d0;
+  --demo:#7a5b00;--demobg:#ffe9a8;--nav:#ffffff;--btn:#e8eef5;--in:#ffffff;--on:#d8f5e3;
+}
 *{box-sizing:border-box}
-html,body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,-apple-system,sans-serif}
+html,body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,-apple-system,sans-serif;overflow-x:hidden}
 body{padding:calc(10px + var(--safe-t)) 12px calc(84px + var(--safe-b));max-width:720px;margin:0 auto}
 h1,h2,h3{margin:0;font-weight:700;letter-spacing:-.02em}
 h1{font-size:18px}h2{font-size:20px;margin:0 0 12px}h3{font-size:15px;margin:18px 0 8px;color:var(--mut);text-transform:uppercase;letter-spacing:.06em}
-header{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;padding:6px 2px 10px}
+header{display:flex;flex-direction:column;gap:8px;padding:6px 2px 10px}
+.brand{min-width:0}
 .brand small{font-size:12px;color:var(--mut);font-weight:600}
+.htools{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.htools button{min-height:36px;padding:6px 10px;font-size:13px;font-weight:700}
+.htools .badge{margin-left:auto}
 .chip{display:inline-flex;align-items:center;margin-top:6px;padding:4px 10px;border-radius:99px;background:var(--elev);color:var(--fg);font-size:12px;font-weight:650;border:1px solid var(--line)}
-.badge{padding:6px 10px;border-radius:99px;font-size:12px;font-weight:700;background:#243040;white-space:nowrap}
-.badge.ok{background:var(--okbg)}.badge.demo{background:var(--demobg);color:#ffe9a8}
-button{background:#243040;color:var(--fg);border:0;border-radius:12px;padding:12px 14px;font-size:16px;min-height:var(--tap);touch-action:manipulation}
+.badge{padding:6px 10px;border-radius:99px;font-size:12px;font-weight:700;background:var(--btn);white-space:nowrap}
+.badge.ok{background:var(--okbg)}.badge.demo{background:var(--demobg);color:var(--demo)}
+button{background:var(--btn);color:var(--fg);border:0;border-radius:12px;padding:12px 14px;font-size:16px;min-height:var(--tap);touch-action:manipulation}
 button.pri{background:var(--ok);color:#04140a;font-weight:700}
+html[data-theme=light] button.pri{color:#fff}
 button:disabled{opacity:.4}
 button:active:not(:disabled){transform:scale(.98)}
-.row{display:flex;gap:8px;margin:0 0 10px}
-.row button{flex:1}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 10px}
+.row button{flex:1 1 120px}
 .big,.c,.card,.diffrow,.err,.warnbox,.banner{background:var(--card);border:1px solid var(--line);border-radius:var(--r)}
 .big{text-align:center;padding:18px 12px 14px}
 .big .v{font-size:clamp(64px,22vw,88px);font-weight:800;line-height:.95;font-variant-numeric:tabular-nums;min-height:1em}
@@ -41,17 +54,20 @@ button:active:not(:disabled){transform:scale(.98)}
 .c .l{color:var(--mut);font-size:12px;font-weight:650;letter-spacing:.02em}
 .c .v{font-size:30px;font-weight:750;font-variant-numeric:tabular-nums;min-height:1.2em;line-height:1.2}
 .c .v small,.num small{font-size:14px;color:var(--mut);font-weight:600}
-.err{margin-top:8px;padding:12px;background:#1d3a2a;border-color:#245c3c}
-.err.on{background:var(--badbg);border-color:#6a2a2a}
-nav{position:fixed;bottom:0;left:0;right:0;display:flex;gap:4px;background:#10161e;border-top:1px solid var(--line);padding:8px 8px calc(8px + var(--safe-b))}
+.c.warn,.drive .warn{background:var(--warnbg);border-color:var(--warn)}
+.c.bad,.drive .bad{background:var(--badbg);border-color:var(--bad)}
+.err{margin-top:8px;padding:12px;background:var(--okbg);border-color:var(--ok)}
+.err.on{background:var(--badbg);border-color:var(--bad)}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;gap:4px;background:var(--nav);border-top:1px solid var(--line);padding:8px 8px calc(8px + var(--safe-b))}
 nav button{flex:1;margin:0;background:transparent;color:var(--mut);font-weight:700;padding:10px 4px;font-size:14px}
-nav button.on{background:#243040;color:var(--fg)}
+nav button.on{background:var(--btn);color:var(--fg)}
 .tab{display:none}.tab.on{display:block}
 label{display:block;margin:12px 0 6px;color:var(--mut);font-size:13px;font-weight:650}
-input,select{width:100%;padding:12px;border-radius:12px;border:1px solid var(--line);background:#243040;color:var(--fg);font-size:16px;min-height:var(--tap)}
+input,select{width:100%;padding:12px;border-radius:12px;border:1px solid var(--line);background:var(--in);color:var(--fg);font-size:16px;min-height:var(--tap)}
 input[type=checkbox]{width:18px;height:18px;min-height:0;margin-top:2px;accent-color:var(--ok)}
-.note{font-size:13px;color:var(--mut);overflow-wrap:anywhere}
-.warnbox,.banner{background:var(--warnbg);border-color:#5a4318;padding:10px 12px;font-size:14px}
+.note,.hint{font-size:13px;color:var(--mut);overflow-wrap:anywhere}
+.hint{margin:-2px 0 8px}
+.warnbox,.banner{background:var(--warnbg);border-color:var(--warn);padding:10px 12px;font-size:14px}
 .banner{margin:0 0 8px;padding:8px 12px}
 .chk{display:flex;gap:10px;align-items:flex-start;margin:8px 0;color:var(--fg)}
 .stack button{width:100%;margin:8px 0 0}
@@ -59,9 +75,9 @@ input[type=checkbox]{width:18px;height:18px;min-height:0;margin-top:2px;accent-c
 .seg.three{grid-template-columns:1fr 1fr 1fr}
 .seg button,.pcard{background:var(--elev);border:1px solid var(--line);text-align:left;padding:12px}
 .seg button{text-align:center;font-weight:700}
-.seg button.on,.pcard.on{border-color:var(--ok);background:#163524;box-shadow:inset 0 0 0 1px var(--ok)}
+.seg button.on,.pcard.on{border-color:var(--ok);background:var(--on);box-shadow:inset 0 0 0 1px var(--ok)}
 .powers{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-.pcard{border-radius:14px;min-height:118px;display:flex;flex-direction:column;gap:2px;padding:10px}
+.pcard{border-radius:14px;min-height:132px;display:flex;flex-direction:column;gap:2px;padding:10px}
 .pcard b{font-size:16px}
 .pcard .hint{color:var(--mut);font-size:12px}
 .pcard .spec{font-size:12px;color:var(--fg);font-variant-numeric:tabular-nums;line-height:1.35}
@@ -73,13 +89,13 @@ input[type=checkbox]{width:18px;height:18px;min-height:0;margin-top:2px;accent-c
 .diffrow{padding:10px 12px;margin:8px 0;font-size:14px}
 .diffrow .addr{font-weight:700}
 .diffrow .new{color:var(--ok)}
-.diffrow.chg{border-color:#1d5a37}
+.diffrow.chg{border-color:var(--ok)}
 #writelog,#rawlog,#testout{white-space:pre-wrap;word-break:break-word}
 .hidden-select{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 @media (prefers-reduced-motion:no-preference){
   button,.seg button,.pcard,.badge,.tab.on{transition:background-color .16s ease,border-color .16s ease,color .16s ease,transform .12s ease,opacity .16s ease}
 }
-.recbar{display:none;align-items:center;gap:8px;margin:0 0 10px;padding:8px 12px;border-radius:12px;background:#4a1a1a;border:1px solid #6a2a2a;font-weight:700;font-variant-numeric:tabular-nums}
+.recbar{display:none;align-items:center;gap:8px;margin:0 0 10px;padding:8px 12px;border-radius:12px;background:var(--badbg);border:1px solid var(--bad);font-weight:700;font-variant-numeric:tabular-nums}
 .recbar.on{display:flex}
 .recdot{width:10px;height:10px;border-radius:99px;background:#ff5a5a;flex:0 0 auto}
 .recbar .grow{flex:1;min-width:0}
@@ -92,21 +108,54 @@ button.rec.on{background:#ff5a5a;color:#1a0505}
 .logitem .peaks span,.badge.soft{background:var(--elev);border:1px solid var(--line);border-radius:99px;padding:3px 8px;font-size:12px;font-weight:650}
 .chartwrap{position:relative;background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:8px;margin:8px 0;touch-action:none}
 .chartwrap canvas{display:block;width:100%;height:220px}
-.chans{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
-.chans button{min-height:36px;padding:6px 10px;font-size:13px;border-radius:99px}
-.chans button.on{background:#163524;border:1px solid var(--ok)}
+.chans,.evpills{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.chans button,.evpills button{min-height:36px;padding:6px 10px;font-size:13px;border-radius:99px}
+.chans button.on,.evpills button.on{background:var(--on);border:1px solid var(--ok)}
 .scrub{font-variant-numeric:tabular-nums;min-height:3.2em}
 .peakgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .peakgrid .c{min-height:78px}
-.peakgrid .c .v{font-size:24px}
-#logdetail[hidden],#loglistwrap[hidden]{display:none!important}
+.peakgrid .c .v{font-size:22px}
+#logdetail[hidden],#loglistwrap[hidden],#drive[hidden],#btDemoFault[hidden]{display:none!important}
+.sesshead{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:12px 0 8px}
+.sesshead h3{margin:0}
+.sesshead button{min-height:36px;padding:6px 10px;font-size:13px}
+.bar{height:12px;border-radius:99px;background:var(--elev);border:1px solid var(--line);overflow:hidden;margin-top:8px}
+.bar>i{display:block;height:100%;width:0;background:var(--ok)}
+.faultitem{padding:8px 0;border-top:1px solid var(--line);font-size:14px}
+.faultitem:first-child{border-top:0}
+.faultitem .when{color:var(--mut);font-size:12px;font-weight:700}
+.step{display:grid;grid-template-columns:var(--tap) 1fr var(--tap);gap:8px;align-items:center}
+.step input{text-align:center;font-variant-numeric:tabular-nums}
+.step input[readonly]{opacity:.95}
+.step button{padding:0;font-size:22px;font-weight:700}
+#drive{position:fixed;inset:0;z-index:20;background:var(--bg);color:var(--fg);padding:calc(10px + var(--safe-t)) 12px calc(12px + var(--safe-b));display:flex;flex-direction:column;gap:8px}
+.drivehead{display:flex;align-items:center;gap:8px}
+.drivehead .grow{flex:1;min-width:0;font-weight:700}
+.drivespeed{text-align:center;font-size:clamp(72px,28vw,120px);font-weight:800;line-height:.9;font-variant-numeric:tabular-nums}
+.drivespeed small,.drivekw small{font-size:.28em;color:var(--mut);font-weight:700}
+.drivekw{text-align:center;font-size:clamp(28px,8vw,44px);font-weight:800;font-variant-numeric:tabular-nums}
+.drivegrid{display:grid;grid-template-columns:1fr 1fr;gap:8px;flex:1}
+.drivegrid .c{min-height:0;display:flex;flex-direction:column;justify-content:center}
+.drivegrid .c .v{font-size:clamp(22px,7vw,36px)}
+body.drive{padding:0;max-width:none;overflow:hidden}
+body.drive header,body.drive nav,body.drive .banner,body.drive .row,body.drive .tab,body.drive #recbar,body.drive #bleerr,body.drive #origmsg,body.drive #btOrig,body.drive .note#pkt{display:none!important}
 @media (prefers-reduced-motion:no-preference){
   .recdot{animation:recpulse 1.2s ease-in-out infinite}
 }
 @keyframes recpulse{50%{opacity:.35}}
+@media (orientation:landscape) and (max-height:500px){
+  body:not(.drive){padding-bottom:calc(72px + var(--safe-b))}
+  .big .v{font-size:clamp(48px,14vh,72px)}
+  .grid,.peakgrid,.drivegrid{grid-template-columns:repeat(4,1fr)}
+  .c{min-height:72px;padding:8px}
+  .c .v{font-size:22px}
+  #drive{padding:8px 10px}
+  .drivespeed{font-size:clamp(56px,22vh,88px)}
+  .drivekw{font-size:clamp(22px,8vh,32px)}
+}
 @media (min-width:640px){
   .powers{grid-template-columns:repeat(4,1fr)}
-  .pcard{min-height:132px}
+  .pcard{min-height:148px}
   .chartwrap canvas{height:280px}
 }
 </style>
@@ -114,13 +163,17 @@ button.rec.on{background:#ff5a5a;color:#1a0505}
 <body>
 <header>
   <div class="brand">
-    <h1>Fardriver Dash <small id="ver">v20</small></h1>
+    <h1>Fardriver Dash <small id="ver">v21</small></h1>
     <div id="activeprof" class="chip">ND96850 · Trail</div>
   </div>
-  <span id="status" class="badge">Disconnected</span>
+  <div class="htools">
+    <button type="button" id="btTheme" aria-pressed="false">Daylight</button>
+    <button type="button" id="btDrive">Drive Mode</button>
+    <span id="status" class="badge">Disconnected</span>
+  </div>
 </header>
 <div class="banner" role="note">Write path verified on other Fardriver firmware only; backup first.</div>
-<div class="row"><button class="pri" id="btConnect">Connect BLE</button><button id="btDemo">Demo mode</button></div>
+<div class="row"><button class="pri" id="btConnect">Connect BLE</button><button id="btDemo">Demo mode</button><button id="btDemoFault" type="button" hidden>Simulate fault</button></div>
 <div id="recbar" class="recbar" role="status" aria-live="polite"><span class="recdot" aria-hidden="true"></span><span class="grow" id="recstat">Recording</span></div>
 <div id="bleerr" class="err on" style="display:none;margin:0 0 10px"></div>
 <p class="note" id="origmsg"></p>
@@ -129,20 +182,39 @@ button.rec.on{background:#ff5a5a;color:#1a0505}
 <section id="t-dash" class="tab on">
   <div class="row"><button class="rec" id="btRec" type="button">Start recording</button></div>
   <label class="chk"><input type="checkbox" id="autorec" checked> Auto-record every run</label>
+  <label class="chk"><input type="checkbox" id="alerts"> Alerts (beep + vibrate on overheat, voltage sag, or fault)</label>
   <p class="note" id="recmsg">Auto-record is on. Demo mode or a Bluetooth connection starts a log, and the run is saved when the session ends.</p>
   <div class="big">
     <div class="v" id="speed">0</div>
-    <div class="u"><span id="rpm">0</span> rpm · Gear <span id="gear">-</span> <span id="dir"></span> · km/h</div>
+    <div class="u"><span id="rpm">0</span> rpm · Gear <span id="gear">-</span> <span id="dir"></span> · km/h · <span id="kwhero">-- kW</span></div>
   </div>
   <div class="grid">
-    <div class="c"><div class="l">Battery voltage</div><div class="v" id="volt">--<small> V</small></div><div class="note" id="soc"></div><div class="note" id="packlbl"></div></div>
-    <div class="c"><div class="l">Battery current</div><div class="v" id="amp">--<small> A</small></div></div>
-    <div class="c"><div class="l">Power</div><div class="v" id="kw">--<small> kW</small></div></div>
+    <div class="c" id="tileVolt"><div class="l">Battery voltage</div><div class="v" id="volt">--<small> V</small></div><div class="note" id="soc"></div><div class="note" id="packlbl"></div></div>
+    <div class="c" id="tileAmp"><div class="l">Battery current</div><div class="v" id="amp">--<small> A</small></div></div>
+    <div class="c" id="tileKw"><div class="l">Power</div><div class="v" id="kw">--<small> kW</small></div><div class="note" id="kwnote"></div></div>
+    <div class="c" id="tilePhase"><div class="l">Phase current</div><div class="v" id="phase">--<small> A</small></div></div>
     <div class="c"><div class="l">Regen / Brake</div><div class="v" id="regen" style="font-size:22px">Idle</div></div>
-    <div class="c"><div class="l">Controller temp</div><div class="v" id="ctemp">--<small> °C</small></div></div>
-    <div class="c"><div class="l">Motor temp</div><div class="v" id="mtemp">--<small> °C</small></div></div>
+    <div class="c" id="tileCt"><div class="l">Controller temp</div><div class="v" id="ctemp">--<small> °C</small></div></div>
+    <div class="c" id="tileMt"><div class="l">Motor temp</div><div class="v" id="mtemp">--<small> °C</small></div></div>
+  </div>
+  <div class="sesshead"><h3>Session peaks</h3><button type="button" id="btPeakReset">Reset peaks</button></div>
+  <div class="peakgrid" id="sesspeaks"></div>
+  <div class="card" id="diagcard">
+    <h3 style="margin-top:0">Inputs / Diagnostics</h3>
+    <div class="note" id="thrlabel">Throttle —</div>
+    <div class="bar" aria-hidden="true"><i id="thrbar"></i></div>
+    <div class="kvs">
+      <div><span class="l">Brake</span><span class="n" id="diagbrake">Off</span></div>
+      <div><span class="l">Gear / direction</span><span class="n" id="diaggear">—</span></div>
+      <div><span class="l">Controller</span><span class="n" id="diagready">Waiting</span></div>
+      <div><span class="l">Live status</span><span class="n" id="diagstat">Idle</span></div>
+    </div>
   </div>
   <div class="err" id="errbox"><b id="errtitle">No faults</b><div id="errlist" class="note"></div></div>
+  <div class="card">
+    <div class="sesshead"><h3>Fault log</h3><button type="button" id="btFaultClear">Clear</button></div>
+    <div id="faultlog" class="note">No faults this session.</div>
+  </div>
   <p class="note" id="pkt">Packets: 0</p>
 </section>
 
@@ -169,7 +241,10 @@ button.rec.on{background:#ff5a5a;color:#1a0505}
       <div><span class="l">Phase</span><span class="n" id="powphase">320 A</span></div>
       <div><span class="l">Accel / decel</span><span class="n" id="powramp">32 / 48</span></div>
       <div><span class="l">Brake regen</span><span class="n" id="powregen">20 / 28 A</span></div>
+      <div><span class="l">Peak power</span><span class="n" id="powkw">13.0 kW</span></div>
+      <div><span class="l">Low-voltage cutoff</span><span class="n" id="powlvc">Choose pack</span></div>
     </div>
+    <p class="hint">Line current is the battery-side amp cap. Phase current is the motor-side amp cap. Accel / decel set how quickly torque rises or falls. Regen is braking current back into the pack. LVC is the pack voltage where the controller starts cutting power.</p>
   </div>
   <p class="warnbox" id="untested" hidden>Write method is not yet tested on the ND72450.</p>
   <p class="note" id="mapintro">ND96850 rock-crawler map. Apply writes RAM one address at a time and waits for the controller to echo it. Save to flash is a separate button. A power cycle reverts unsaved RAM.</p>
@@ -182,6 +257,7 @@ button.rec.on{background:#ff5a5a;color:#1a0505}
     <option value="24S-LFP">24S LFP — low-voltage cutoff 72.0 V</option>
     <option value="23S-LFP">23S LFP — low-voltage cutoff 69.0 V</option>
   </select>
+  <p class="hint">LVC is the lowest pack voltage this map will allow before the controller protects the battery.</p>
   <p class="note" id="mapsum"></p>
   <p class="note" id="mapnotes"></p>
   <div id="difftbl"></div>
@@ -218,7 +294,9 @@ button.rec.on{background:#ff5a5a;color:#1a0505}
     <div class="peakgrid" id="logpeaks"></div>
     <div class="chans" id="logchans"></div>
     <div class="chartwrap"><canvas id="logchart" width="360" height="220"></canvas></div>
+    <div class="evpills" id="logevents"></div>
     <p class="note scrub" id="logscrub">Drag the chart to inspect a sample.</p>
+    <div class="card" id="logcallout" hidden></div>
     <div class="stack">
       <button class="pri" id="btLogCsv" type="button">Export CSV</button>
       <button id="btLogJson" type="button">Export JSON</button>
@@ -245,16 +323,29 @@ button.rec.on{background:#ff5a5a;color:#1a0505}
   </select>
   <label>Battery pack (dash voltage warning)</label>
   <select id="pack"><option value="auto">Auto-detect from voltage</option><option value="48">48V (manual)</option><option value="72">72V (manual)</option></select>
-  <label>BMS max battery current (A) — line current is capped at 0.9× this</label><input id="bms" type="number" value="200">
-  <label>BMS max CHARGE current (A) — regen is capped at this minus 2 A</label><input id="bmschg" type="number" value="30">
-  <label>Motor safe max phase current (A)</label><input id="phmax" type="number" value="400">
-  <label>Motor pole pairs (QS165 60H = 5)</label><input id="pp" type="number" value="5">
-  <label>Motor internal gearbox ratio (QS165 ≈ 2.37). Set to 1 if the reduction ratio below already includes it.</label><input id="igr" type="number" step="0.01" value="2.37">
-  <label>Reduction gear ratio (motor output → transfer case)</label><input id="gr" type="number" step="0.01" value="6.5">
-  <label>Diff ratio (Sierra)</label><input id="diff" type="number" step="0.001" value="3.909">
-  <label>Tyre circumference (m) — 32" ≈ 2.55</label><input id="wheel" type="number" step="0.001" value="2.55">
-  <label>RPM factor (motor rpm = raw × factor ÷ pole pairs)</label><input id="rf" type="number" step="0.1" value="4">
-  <p class="note">Road speed divides motor rpm by the internal gearbox, the reduction ratio and the diff. Calibrate against GPS. Safety values are yours to enter. Full still clamps to 0.9× BMS, the motor phase cap, and charge-limit minus 2 A.</p>
+  <label>BMS max battery current (A) — line current is capped at 0.9× this</label>
+  <div class="step" data-step="bms" data-delta="1"><button type="button" data-dir="-1" aria-label="Decrease BMS limit">−</button><input id="bms" type="number" value="200" readonly inputmode="decimal"><button type="button" data-dir="1" aria-label="Increase BMS limit">+</button></div>
+  <p class="hint">BMS limit is the pack’s max discharge current. The map never asks for more than 0.9× this.</p>
+  <label>BMS max CHARGE current (A) — regen is capped at this minus 2 A</label>
+  <div class="step" data-step="bmschg" data-delta="1"><button type="button" data-dir="-1" aria-label="Decrease BMS charge">−</button><input id="bmschg" type="number" value="30" readonly inputmode="decimal"><button type="button" data-dir="1" aria-label="Increase BMS charge">+</button></div>
+  <p class="hint">Regen is limited to this charge current minus 2 A so braking cannot overcharge the pack.</p>
+  <label>Motor safe max phase current (A)</label>
+  <div class="step" data-step="phmax" data-delta="1"><button type="button" data-dir="-1" aria-label="Decrease phase cap">−</button><input id="phmax" type="number" value="400" readonly inputmode="decimal"><button type="button" data-dir="1" aria-label="Increase phase cap">+</button></div>
+  <p class="hint">Phase current is motor torque current. Keep this at or below the motor’s safe continuous rating.</p>
+  <label>Motor pole pairs (QS165 60H = 5)</label>
+  <div class="step" data-step="pp" data-delta="1"><button type="button" data-dir="-1" aria-label="Decrease pole pairs">−</button><input id="pp" type="number" value="5" readonly inputmode="numeric"><button type="button" data-dir="1" aria-label="Increase pole pairs">+</button></div>
+  <p class="hint">Pole pairs convert electrical rpm into motor rpm. Wrong pairs make the speed readout wrong.</p>
+  <label>Motor internal gearbox ratio (QS165 ≈ 2.37). Set to 1 if the reduction ratio below already includes it.</label>
+  <div class="step" data-step="igr" data-delta="0.01"><button type="button" data-dir="-1" aria-label="Decrease gearbox ratio">−</button><input id="igr" type="number" step="0.01" value="2.37" readonly inputmode="decimal"><button type="button" data-dir="1" aria-label="Increase gearbox ratio">+</button></div>
+  <label>Reduction gear ratio (motor output → transfer case)</label>
+  <div class="step" data-step="gr" data-delta="0.01"><button type="button" data-dir="-1" aria-label="Decrease reduction">−</button><input id="gr" type="number" step="0.01" value="6.5" readonly inputmode="decimal"><button type="button" data-dir="1" aria-label="Increase reduction">+</button></div>
+  <label>Diff ratio (Sierra)</label>
+  <div class="step" data-step="diff" data-delta="0.001"><button type="button" data-dir="-1" aria-label="Decrease diff ratio">−</button><input id="diff" type="number" step="0.001" value="3.909" readonly inputmode="decimal"><button type="button" data-dir="1" aria-label="Increase diff ratio">+</button></div>
+  <label>Tyre circumference (m) — 32" ≈ 2.55</label>
+  <div class="step" data-step="wheel" data-delta="0.001"><button type="button" data-dir="-1" aria-label="Decrease tyre size">−</button><input id="wheel" type="number" step="0.001" value="2.55" readonly inputmode="decimal"><button type="button" data-dir="1" aria-label="Increase tyre size">+</button></div>
+  <label>RPM factor (motor rpm = raw × factor ÷ pole pairs)</label>
+  <div class="step" data-step="rf" data-delta="0.1"><button type="button" data-dir="-1" aria-label="Decrease RPM factor">−</button><input id="rf" type="number" step="0.1" value="4" readonly inputmode="decimal"><button type="button" data-dir="1" aria-label="Increase RPM factor">+</button></div>
+  <p class="note">Road speed divides motor rpm by the internal gearbox, the reduction ratio and the diff. Calibrate against GPS. Safety values are yours to enter. Full still clamps to 0.9× BMS, the motor phase cap, and charge-limit minus 2 A. Tap a number to edit, or use − / + so a scroll cannot bump a setting. Changing a value disarms Apply, Restore, and Save.</p>
   <h3>Tune backup</h3>
   <div class="warnbox">On a real Bluetooth connection, the first time every param block is captured this page saves that original snapshot and downloads fardriver-original-….json, before any write. If the browser blocks the download, tap Download original backup. The snapshot stays in this browser so Restore original can put those settings back. Apply still refuses to write until the controller is connected, a pack series is selected, the four confirmations are ticked, there are no faults, a full backup is captured, and you press Apply again to arm the write.</div>
   <p class="note" id="bkprog">Captured 0 blocks</p>
@@ -263,12 +354,12 @@ button.rec.on{background:#ff5a5a;color:#1a0505}
   <h3>Bluetooth diagnostics</h3>
   <div class="row"><button id="btTest" type="button">Test Bluetooth</button><button id="btReset" type="button">Reset app cache</button></div>
   <p class="note">Test = minimal requestDevice({acceptAllDevices:true}) with no services; screenshot the output.</p>
-  <pre id="testout" class="note" style="background:#10161e;padding:8px;border-radius:8px"></pre>
+  <pre id="testout" class="note" style="background:var(--nav);padding:8px;border-radius:8px"></pre>
   <label class="chk"><input type="checkbox" id="bleflt"> Filter to Fardriver only (name "Controller…" or advertised FD00). Off = show all devices.</label>
   <label>BLE service UUID (optional extra)</label><input id="svc" value="0000fff0-0000-1000-8000-00805f9b34fb">
   <label>Notify characteristic UUID (blank = auto). FFF0 uses notify FFF2 and write FFF1. FFE0 uses FFEC for both.</label><input id="chr" value="0000fff2-0000-1000-8000-00805f9b34fb">
   <p class="note" id="bleinfo">Keep-alive is only AA 13 EC 07 01 5F 10 EF, on connect and every 1 s.</p>
-  <label>Raw BLE log (last lines — screenshot this)</label><pre id="rawlog" class="note" style="max-height:300px;overflow:auto;background:#10161e;padding:8px;border-radius:8px"></pre>
+  <label>Raw BLE log (last lines — screenshot this)</label><pre id="rawlog" class="note" style="max-height:300px;overflow:auto;background:var(--nav);padding:8px;border-radius:8px"></pre>
   <p class="note"><b>iPhone:</b> open this page in Bluefy (Safari has no Web Bluetooth). Android: Chrome. Close the official Fardriver app first — the dongle accepts one connection. Keep this page in the foreground while a write is running.</p>
 </section>
 <nav>
@@ -277,8 +368,26 @@ button.rec.on{background:#ff5a5a;color:#1a0505}
   <button type="button" data-t="log">Logs</button>
   <button type="button" data-t="set">Setup</button>
 </nav>
-<script src="protocol.js?v=20"></script>
-<script src="datalog.js?v=20"></script>
-<script src="app.js?v=20"></script>
+<div id="drive" hidden>
+  <div class="drivehead">
+    <span class="grow" id="drivebadge">ND96850 · Trail</span>
+    <span id="driverec" class="recdot" hidden aria-hidden="true"></span>
+    <button type="button" id="btDriveExit">Exit</button>
+  </div>
+  <div class="drivespeed"><span id="drivespeed">0</span> <small>km/h</small></div>
+  <div class="drivekw" id="drivekw">-- kW</div>
+  <div class="drivegrid">
+    <div class="c" id="dtileVolt"><div class="l">Battery</div><div class="v" id="drivevolt">-- V</div><div class="note" id="drivesoc"></div></div>
+    <div class="c" id="dtileAmp"><div class="l">Battery A</div><div class="v" id="driveamp">-- A</div></div>
+    <div class="c" id="dtilePhase"><div class="l">Phase A</div><div class="v" id="drivephase">-- A</div></div>
+    <div class="c" id="dtileCt"><div class="l">Controller</div><div class="v" id="drivect">-- °C</div></div>
+    <div class="c" id="dtileMt"><div class="l">Motor</div><div class="v" id="drivemt">-- °C</div></div>
+    <div class="c"><div class="l">Preset</div><div class="v" id="driveprof" style="font-size:20px">Trail</div></div>
+  </div>
+</div>
+<script src="protocol.js?v=21"></script>
+<script src="datalog.js?v=21"></script>
+<script src="ride.js?v=21"></script>
+<script src="app.js?v=21"></script>
 </body>
 </html>

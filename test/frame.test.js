@@ -171,7 +171,7 @@ FD.PARAM_BLOCKS.forEach((b, i) => {
 check(FD.backupReady(caps).ok && FD.neededReady(caps).ok, 'full capture is ready');
 const backup = JSON.parse(JSON.stringify(FD.backupObject(caps, { device: 'test' })));
 check(FD.PARAM_BLOCKS.length === 31, '31 param blocks');
-check(backup.version === 'v20' && backup.coverage === '31/31', 'backup coverage');
+check(backup.version === 'v21' && backup.coverage === '31/31', 'backup coverage');
 const restored = FD.wordsFromBackup(backup);
 FD.BASE_ADDRS.forEach(addr => check(restored[addr] === caps[FD.blockOf(addr)].words[addr - FD.blockOf(addr)], 'backup word ' + addr));
 const restorePlan = FD.buildRestore(restored);
@@ -190,9 +190,9 @@ const root = path.join(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
 const app = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
-check(html.includes('app.js?v=20') && html.includes('protocol.js?v=20') && html.includes('datalog.js?v=20'), 'html cache version');
-check(sw.includes("fardash-v20") && !sw.includes('fardash-v19'), 'service worker cache');
-check(app.includes("APP_VER='v20'") && app.includes('sw.js?v=20') && !app.includes("APP_VER='v19'"), 'app version');
+check(html.includes('app.js?v=21') && html.includes('protocol.js?v=21') && html.includes('datalog.js?v=21') && html.includes('ride.js?v=21'), 'html cache version');
+check(sw.includes("fardash-v21") && !sw.includes('fardash-v20'), 'service worker cache');
+check(app.includes("APP_VER='v21'") && app.includes('sw.js?v=21') && !app.includes("APP_VER='v20'"), 'app version');
 check(html.includes('Write path verified on other Fardriver firmware only; backup first.'), 'banner');
 check(app.includes('ND96850') && html.includes('ND96850'), 'ND96850 is in the app');
 check(html.includes('id="profile"') && html.includes('value="ND72450"') && html.includes('value="ND96850"'), 'profile selector');
@@ -326,7 +326,11 @@ check(app.includes('FDLog.pushSample') && app.includes('createBrowserStore') && 
 check(app.includes('maybeAutoStart') && app.includes('maybeAutoStop') && app.includes('pruneExpiredLogs') && app.includes('FDLog.shouldSaveLog'), 'app auto-records sessions and prunes old logs');
 check(app.includes('if(S.v==null&&S.a==null)return') && app.includes('0xDB:38') && app.includes('demoTick();demo=setInterval'), 'recording waits for live telemetry');
 check(app.includes('FDLog.phaseCurrent') && app.includes('FDLog.throttleDepth'), 'phase current and throttle are decoded for logs');
-check(fs.existsSync(path.join(root, 'datalog.js')), 'datalog helper is present');
+check(fs.existsSync(path.join(root, 'datalog.js')) && fs.existsSync(path.join(root, 'ride.js')), 'datalog and ride helpers are present');
+check(html.includes('id="btDrive"') && html.includes('id="btTheme"') && html.includes('id="alerts"'), 'v21 Drive Mode, Daylight, and Alerts controls');
+check(html.includes('id="btPeakReset"') && html.includes('id="faultlog"') && html.includes('id="logevents"'), 'v21 peaks, fault log, and chart events');
+check(app.includes('88 04') || app.includes('saveCommandFrame'), 'save path stays on 88 04');
+check(!app.includes('0x84') && app.includes('saveCommandFrame'), 'app still does not write temperature limits');
 
 const EXPECT = {
   ND96850: {
