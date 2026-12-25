@@ -4,7 +4,7 @@ Static Web Bluetooth dashboard for a Fardriver controller. Published on GitHub P
 
 https://heartwoodew.github.io/fardriver-dash/
 
-Version 20 adds local datalogging. Eco / Crawl / Trail / Full power presets remain for the **ND96850** (96 V class hardware, used here on a 72 V pack) and the **ND72450** (72 V, 200 A max line / 450 A max phase). Owner: Alex.
+Version 21 adds Drive Mode, a Daylight theme, colour-coded warnings, a session fault log, live kW / peak tiles, scroll-safe Setup steppers, and clickable log-chart event markers. Eco / Crawl / Trail / Full power presets remain for the **ND96850** (96 V class hardware, used here on a 72 V pack) and the **ND72450** (72 V, 200 A max line / 450 A max phase). Owner: Alex.
 
 **Write path verified on other Fardriver firmware only; backup first. The write method is not yet tested on the ND72450.**
 
@@ -34,6 +34,22 @@ BMS and motor limits can only pull those currents down. Line current stays at or
 
 Pack series sets the low-voltage cutoff for either profile: 20S NMC 62.0 V, 21S NMC 65.1 V, 23S LFP 69.0 V, 24S LFP 72.0 V.
 
+Each preset card shows approximate peak kW from rated voltage × the clamped line current.
+
+## Ride view
+
+**Drive Mode** hides the menus and fills the screen with speed, live kW, battery voltage and %, battery and phase amps, controller and motor temps, the active preset, and a REC dot while logging. Landscape rotation uses a compact grid. Exit returns to the normal dash.
+
+**Daylight** is a high-contrast light theme for bright sun. The choice is stored in this browser.
+
+Live tiles turn amber then red as battery current nears the BMS limit, phase current nears the motor/controller cap, voltage nears the configured LVC, or controller/motor temperature reaches 65 °C / 80 °C. Those temperature colours are display-only and never write controller temp-limit registers.
+
+Optional **Alerts** beep (Web Audio) and vibrate, with a cooldown so a held warning does not spam.
+
+The Dash also shows Inputs / Diagnostics (throttle bar, brake, gear/direction, ready/fault), a timestamped Fault log, and MIN / LIVE / MAX session peaks with Reset peaks.
+
+Setup numbers use − / + steppers and tap-to-edit so a scroll cannot bump a value. Changing a Setup value still disarms Apply, Restore, and Save.
+
 ## What a write does
 
 The only keep-alive is `AA 13 EC 07 01 5F 10 EF`, sent on connect and every second. No PIN or binding commands are sent.
@@ -54,6 +70,8 @@ Auto-record is on by default. Demo mode or a real Bluetooth connection starts a 
 
 Completed runs are stored in this browser (IndexedDB, with a localStorage fallback). Logs older than 7 days are deleted on startup, when the Logs tab opens, and when a new run is saved. The Logs tab lists each remaining run with date, duration, controller, power preset, sample count, and peak stats. Open a run to see peak cards and a touch chart, then export CSV or JSON. CSV filenames look like `fardriver-log-nd96850-trail-YYYYMMDD-HHMM.csv`.
 
+The chart plots clickable markers for fault trips, minimum voltage, peak battery current, peak phase current, and peak kW. Tap a marker or an event pill to jump the scrub cursor to that second.
+
 Datalogging only reads the live stream. It does not write controller settings.
 
 ## Speed
@@ -65,8 +83,11 @@ Road speed uses motor rpm ÷ internal gearbox (default 2.37) ÷ reduction ratio 
 ```
 node test/frame.test.js
 node test/datalog.test.js
+node test/ride.test.js
 ```
 
 The frame script checks the CRC, the verified word frame `AA C6 2F 2F 41 00 89 A0`, the hello frame, every ND96850 and ND72450 power preset, the never-write allowlist, and that the original-settings backup runs once on a full real capture and never from demo mode. Factory reset / PIN / other `88xx` payloads cannot be sent.
 
 The datalog script checks 8 Hz sampling, the sample cap, peak stats, CSV escaping and filenames, storage serialization, auto-record start/stop, and 7-day retention.
+
+The ride script checks kW math, preset peak kW, warning thresholds, fault decoding, session peaks, alert cooldown, and log event markers.

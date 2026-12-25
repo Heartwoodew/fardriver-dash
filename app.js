@@ -1,4 +1,4 @@
-const APP_VER='v20';
+const APP_VER='v21';
 // Fardriver Dash. Keep-alive is only the hello frame. Every other write goes through FD.takeWrite.
 const $=id=>document.getElementById(id);
 const FAULTS=[
@@ -17,7 +17,10 @@ let busy=false,ramVerified=false,applied=null,lastBackup=null,armedKey=null,arme
 let originalBackup=null,originalCaptured=false,wroteThisConn=false,demoUsed=false;
 let recording=false,recSession=null,recIv=null,recStore=null,openLog=null,chartScrub=null;
 let autoRecord=FDLog.autoRecordEnabled(localStorage.fd_autorecord),recPaused=false;
-const chartOn={a:true,pa:true,v:true,rpm:false,kmh:true,ct:true,mt:true};
+let theme=localStorage.fd_theme==='light'?'light':'dark',driveOn=false,alertsOn=localStorage.fd_alerts==='1';
+let sessPeaks=FDRide.emptySessionPeaks(),faultLog=[],lastFaultBits=0,alertState=FDRide.emptyAlertState(),demoFault=false;
+let chartEvents=[],chartHits=[],audioCtx=null;
+const chartOn={a:true,pa:true,v:true,rpm:false,kmh:true,ct:true,mt:true,kw:true};
 const rawLog=[];
 const UUID={
  FFF0:'0000fff0-0000-1000-8000-00805f9b34fb',
@@ -66,10 +69,15 @@ function setPower(p){
 function paintPowerCards(model,power){
  const host=$('power');if(!host)return;
  const tiers=FD.powerList(model);
- const sig=model+'|'+power+'|'+tiers.map(t=>t.id+t.lineA+t.phaseA).join(',');
+ const c=cfg();
+ const prof=FD.profileOf(model,power);
+ const sig=model+'|'+power+'|'+c.bms+'|'+c.ph+'|'+tiers.map(t=>t.id+t.lineA+t.phaseA).join(',');
  if(host.dataset.sig===sig)return;
  host.dataset.sig=sig;
- host.innerHTML=tiers.map(t=>'<button type="button" class="pcard'+(t.id===power?' on':'')+'" data-power="'+t.id+'" value="'+t.id+'"><b>'+t.name+'</b><span class="hint">'+t.blurb+'</span><span class="spec">'+t.lineA+' A line<br>'+t.phaseA+' A phase<br>accel '+t.accel+' / decel '+t.decel+'<br>regen '+t.stopBack+'/'+t.maxBack+' A</span></button>').join('');
+ host.innerHTML=tiers.map(t=>{
+  const kw=FDRide.presetPeakKw(prof.ratedV/10,t.lineA,c.bms,prof.lineMax);
+  return '<button type="button" class="pcard'+(t.id===power?' on':'')+'" data-power="'+t.id+'" value="'+t.id+'"><b>'+t.name+'</b><span class="hint">'+t.blurb+'</span><span class="spec">'+t.lineA+' A line<br>'+t.phaseA+' A phase<br>≈ '+(kw==null?'—':kw.toFixed(1))+' kW peak<br>accel '+t.accel+' / decel '+t.decel+'<br>regen '+t.stopBack+'/'+t.maxBack+' A</span></button>';
+ }).join('');
  host.querySelectorAll('button').forEach(b=>b.onclick=()=>setPower(b.dataset.power));
 }
 function syncProfileSelect(){
@@ -93,6 +101,10 @@ function syncProfileSelect(){
  if($('powphase'))$('powphase').textContent=show(prof.phaseA,phaseW==null?null:phaseW/4,'A');
  if($('powramp'))$('powramp').textContent=prof.accel+' / '+prof.decel;
  if($('powregen'))$('powregen').textContent=(stopW==null?prof.stopBack:stopW)+' / '+(maxW==null?prof.maxBack:maxW)+' A';
+ const peakKw=FDRide.presetPeakKw(prof.ratedV/10,lineW==null?prof.lineA:lineW/4,cfg().bms,prof.lineMax);
+ if($('powkw'))$('powkw').textContent=peakKw==null?'—':'≈ '+peakKw.toFixed(1)+' kW';
+ const series=$('series')&&$('series').value;
+ if($('powlvc'))$('powlvc').textContent=series&&FD.SERIES[series]?FD.SERIES[series].volts.toFixed(1)+' V':'Choose pack';
 }
 const onModel=$('model').onchange;
 $('model').onchange=()=>{onModel();syncProfileSelect()};
@@ -143,7 +155,7 @@ function parse(p){
  const addr=FD.ADDR[id];const d=p.slice(2);S.pk++;
  remember(addr,id,p,d.slice(0,12));
  if(addr===0xE2){S.fwd=d[0]&1;S.rev=d[0]>>1&1;S.gear=((d[0]>>2)&3)+1;S.raw=i16(d[6],d[7]);
-  const bits=d[2]|d[3]<<8;S.brake=bits>>15&1;S.faults=FAULTS.filter((f,i)=>f&&(bits>>i&1));}
+  const bits=d[2]|d[3]<<8;S.brake=bits>>15&1;S.faults=FDRide.decodeFaults(bits);noteFaults(bits&FD.FAULT_MASK,S.faults);}
  else if(addr===0xE8){S.v=(d[0]|d[1]<<8)/10;autoPack(S.v);S.a=i16(d[4],d[5])/4;S.thr=FDLog.throttleDepth(d[10],d[11])}
  else if(addr===0xEE){S.pa=FDLog.phaseCurrent(d[4],d[5],d[6])}
  else if(addr===0xD6)S.ct=i16(d[10],d[11]);
@@ -163,21 +175,119 @@ function paintNum(id,x,n,u){
  dashCache[id]=key;
  setHtml(id,key+'<small> '+u+'</small>');
 }
+function tileClass(id,level){
+ const el=$(id);if(!el)return;
+ const next='c'+(level==='warn'?' warn':level==='bad'?' bad':'');
+ if(el.className!==next)el.className=next;
+}
+function liveLimits(){
+ const c=cfg();
+ const model=FD.MODELS[c.model]||FD.MODELS.ND96850;
+ return{bms:c.bms,phaseCap:FDRide.phaseCap(c.ph,model&&model.ph),lvc:FDRide.lvcVolts(c.series,c.pack)};
+}
+function paintDrive(kmh,kw,warn){
+ if(!driveOn)return;
+ setText('drivespeed',kmh.toFixed(0));
+ setText('drivekw',kw==null?'-- kW':FDRide.formatKw(kw,2));
+ setText('drivevolt',S.v==null?'-- V':S.v.toFixed(1)+' V');
+ setText('drivesoc',S.soc!=null?S.soc+'%':'');
+ setText('driveamp',S.a==null?'-- A':S.a.toFixed(1)+' A');
+ setText('drivephase',S.pa==null?'-- A':S.pa.toFixed(1)+' A');
+ setText('drivect',S.ct==null?'-- °C':S.ct.toFixed(0)+' °C');
+ setText('drivemt',S.mt==null?'-- °C':S.mt.toFixed(0)+' °C');
+ const c=cfg();const prof=FD.profileOf(c.model,c.power);
+ setText('drivebadge',prof.name+' · '+prof.powerName);
+ setText('driveprof',prof.powerName);
+ if($('driverec'))$('driverec').hidden=!recording;
+ tileClass('dtileVolt',warn.volt);tileClass('dtileAmp',warn.batt);tileClass('dtilePhase',warn.phase);
+ tileClass('dtileCt',warn.ct);tileClass('dtileMt',warn.mt);
+}
+function paintSession(live){
+ const host=$('sesspeaks');if(!host)return;
+ const p=sessPeaks;const n=(x,d,u)=>x==null||!Number.isFinite(x)?'—':x.toFixed(d)+(u?' '+u:'');
+ const rows=[
+  ['Min voltage',n(p.minV,1,'V'),'Live '+n(live.v,1,'V')],
+  ['Peak kW',n(p.peakKw,2,'kW'),'Live '+(live.kw==null?'—':FDRide.formatKw(live.kw,2))],
+  ['Peak battery',n(p.peakBattA,1,'A'),'Live '+n(live.a,1,'A')],
+  ['Peak phase',n(p.peakPhaseA,1,'A'),'Live '+n(live.pa,1,'A')],
+  ['Peak controller',n(p.maxCt,0,'°C'),'Live '+n(live.ct,0,'°C')],
+  ['Peak motor',n(p.maxMt,0,'°C'),'Live '+n(live.mt,0,'°C')]
+ ];
+ const html=rows.map(x=>'<div class="c"><div class="l">'+x[0]+'</div><div class="v">'+x[1]+'</div><div class="note">'+x[2]+'</div></div>').join('');
+ if(host.dataset.sig!==html){host.innerHTML=html;host.dataset.sig=html}
+}
+function paintDiag(){
+ const pct=FDRide.throttlePct(S.thr);
+ const volts=FDRide.throttleVolts(S.thr);
+ setText('thrlabel',S.thr==null?'Throttle —':('Throttle '+(volts==null?'':volts.toFixed(2)+' V · ')+Math.round(pct)+'% · raw '+S.thr));
+ if($('thrbar'))$('thrbar').style.width=(pct==null?0:pct)+'%';
+ setText('diagbrake',S.brake?'On':'Off');
+ setText('diaggear',FDRide.gearLabel(S.gear,S.rev,S.fwd));
+ const ready=FDRide.readyState(!!(demo||connected)&&S.pk>0,S.faults);
+ setText('diagready',ready.label);
+ setText('diagstat',ready.detail);
+}
+function paintFaultLog(){
+ const host=$('faultlog');if(!host)return;
+ if(!faultLog.length){host.className='note';host.textContent=S.faults.length?S.faults.join('; '):'No faults this session. Controller is healthy.';return}
+ host.className='';
+ host.innerHTML=faultLog.map(e=>'<div class="faultitem"><div class="when">'+FDLog.formatWhen(e.t)+' · '+new Date(e.t).toLocaleTimeString()+'</div>'+escapeHtml(e.text)+'</div>').join('');
+}
+function maybeAlert(warn){
+ if(!alertsOn)return;
+ const now=Date.now();
+ [['fault',warn.fault],['volt',warn.volt],['ct',warn.ct],['mt',warn.mt],['batt',warn.batt],['phase',warn.phase]].forEach(pair=>{
+  const due=FDRide.alertDue(alertState,pair[0],pair[1],now);
+  alertState=due.state;
+  if(due.fire)fireAlert(pair[0],pair[1]);
+ });
+}
+function fireAlert(kind,level){
+ try{if(navigator.vibrate)navigator.vibrate(level==='bad'?[90,40,90]:[60])}catch(e){}
+ try{
+  const Ctx=window.AudioContext||window.webkitAudioContext;if(!Ctx)return;
+  if(!audioCtx)audioCtx=new Ctx();
+  if(audioCtx.state==='suspended')audioCtx.resume();
+  const o=audioCtx.createOscillator(),g=audioCtx.createGain();
+  o.type='square';o.frequency.value=level==='bad'?980:740;g.gain.value=0.05;
+  o.connect(g);g.connect(audioCtx.destination);o.start();o.stop(audioCtx.currentTime+0.14);
+ }catch(e){}
+}
+function noteFaults(bits,names){
+ const mask=bits&FD.FAULT_MASK;
+ if(mask && mask!==lastFaultBits){
+  const entry=FDRide.faultLogEntry(mask,names,Date.now());
+  if(entry)faultLog=FDRide.pushFaultLog(faultLog,entry);
+ }
+ lastFaultBits=mask;
+}
 function render(){
  const c=cfg();
  setText('packlbl',c.packSel==='auto'?(detected?'Pack: '+detected+'V (auto)':'Pack: detecting…'):'Pack: '+c.packSel+'V (manual)');
  const rpm=FD.motorRpm(S.raw,c.pp,c.rf);const kmh=FD.speedKmh(S.raw,c);
+ const kw=FDRide.powerKw(S.v,S.a);
  setText('speed',kmh.toFixed(0));setText('rpm',rpm.toFixed(0));setText('gear',S.gear??'-');setText('dir',S.rev?'· REV':'');
- paintNum('volt',S.v,1,'V');paintNum('amp',S.a,1,'A');paintNum('kw',S.v!=null&&S.a!=null?S.v*S.a/1000:null,2,'kW');
+ paintNum('volt',S.v,1,'V');paintNum('amp',S.a,1,'A');paintNum('kw',kw,2,'kW');paintNum('phase',S.pa,1,'A');
+ setText('kwhero',kw==null?'-- kW':FDRide.formatKw(kw,2));
  paintNum('ctemp',S.ct,0,'°C');paintNum('mtemp',S.mt,0,'°C');
  setText('soc',S.soc!=null?'SOC '+S.soc+'%':'');
+ setText('kwnote',kw!=null&&kw<0?'Regen':'');
  setText('regen',(S.a<0?'Regen ':'')+(S.brake?'Brake':'')||'Idle');
- const pv=PACK[c.pack]||PACK[72];const warn=[...S.faults];
- if(S.v!=null&&pv&&(S.v<pv.vmin||S.v>pv.vmax))warn.push('Voltage '+S.v.toFixed(1)+'V outside '+c.pack+'V pack range '+pv.vmin+'–'+pv.vmax+'V');
- if(S.a!=null&&S.a>c.bms)warn.push('Battery current above your BMS limit ('+c.bms+'A)');
- setClass('errbox','err'+(warn.length?' on':''));
- setText('errtitle',warn.length?warn.length+' warning(s)':'No faults');
- setHtml('errlist',warn.map(w=>'• '+w).join('<br>'));
+ const live={v:S.v,a:S.a,pa:S.pa,kw:kw,ct:S.ct,mt:S.mt,faults:S.faults};
+ if((demo||connected)&& (S.v!=null||S.a!=null))sessPeaks=FDRide.updateSessionPeaks(sessPeaks,live);
+ const warn=FDRide.liveWarnings(live,liveLimits());
+ tileClass('tileVolt',warn.volt);tileClass('tileAmp',warn.batt);tileClass('tilePhase',warn.phase);
+ tileClass('tileCt',warn.ct);tileClass('tileMt',warn.mt);tileClass('tileKw',kw!=null&&kw<0?'ok':warn.batt);
+ paintSession(live);paintDiag();paintFaultLog();paintDrive(kmh,kw,warn);maybeAlert(warn);
+ const pv=PACK[c.pack]||PACK[72];const warnTxt=[...S.faults];
+ if(S.v!=null&&pv&&(S.v<pv.vmin||S.v>pv.vmax))warnTxt.push('Voltage '+S.v.toFixed(1)+'V outside '+c.pack+'V pack range '+pv.vmin+'–'+pv.vmax+'V');
+ if(S.a!=null&&S.a>c.bms)warnTxt.push('Battery current above your BMS limit ('+c.bms+'A)');
+ if(warn.volt!=='ok'&&S.v!=null)warnTxt.push('Voltage '+S.v.toFixed(1)+' V is near the '+liveLimits().lvc.toFixed(1)+' V cutoff');
+ if(warn.ct!=='ok'&&S.ct!=null)warnTxt.push('Controller temp '+S.ct+' °C');
+ if(warn.mt!=='ok'&&S.mt!=null)warnTxt.push('Motor temp '+S.mt+' °C');
+ setClass('errbox','err'+(warnTxt.length?' on':''));
+ setText('errtitle',warnTxt.length?warnTxt.length+' warning(s)':(S.pk?'No faults · healthy':'No faults'));
+ setHtml('errlist',warnTxt.map(w=>'• '+w).join('<br>'));
  setText('pkt','Valid packets: '+S.pk);
 }
 let dashRaf=0,dashQueued=false;
@@ -190,15 +300,17 @@ setInterval(queueRender,100);
 
 let demo=null,t=0;
 function frame(addr,d){const id=FD.ADDR.indexOf(addr);const p=new Array(16).fill(0);p[0]=0xAA;p[1]=id;d.forEach((x,i)=>p[2+i]=x&255);const c=FD.crc16(p,14);p[14]=c&255;p[15]=c>>8;return p}
-function demoTick(){t+=0.1;const c=cfg();const pv=PACK[c.pack]||PACK[72];const thr=(Math.sin(t/3)+1)/2;const amps=Math.round((thr*c.bms*0.9-(thr<0.15?15:0))*4);
+function demoTick(){t+=0.1;const c=cfg();const pack=c.packSel==='auto'?(detected||'72'):c.pack;const pv=PACK[pack]||PACK[72];const thr=(Math.sin(t/3)+1)/2;const regen=thr<0.15;const amps=Math.round((regen?-18:thr*c.bms*0.9)*4);
  const v=Math.round(((pv.vmax+pv.vmin)/2+0.5-thr*2)*10);const raw=Math.round(thr*20000);
- const fault=(Math.floor(t)%30>26)?0x40:0;
- const thrRaw=Math.round(thr*1000);const phaseA=Math.max(0,amps/4)*1.55;const phaseRaw=Math.round((phaseA/1.953125)*(phaseA/1.953125));
- feed(frame(0xE2,[0x01|(2<<2),0,fault,0,0,0,raw,raw>>8]));
+ const autoFault=(Math.floor(t)%30>26);const fault=(demoFault||autoFault)?0x40:0;
+ const brake=regen||fault?0x8000:0;const bits=(fault|brake)&0xFFFF;
+ const reverse=Math.floor(t)%40>36;const dir=reverse?0x02:0x01;const gear=reverse?0:2;
+ const thrRaw=Math.round(thr*1000);const phaseA=Math.max(0,Math.abs(amps/4))*1.55;const phaseRaw=Math.round((phaseA/1.953125)*(phaseA/1.953125));
+ feed(frame(0xE2,[dir|(gear<<2),0,bits&255,bits>>8,0,0,raw,raw>>8]));
  feed(frame(0xE8,[v,v>>8,0,0,amps,amps>>8,0,0,0,0,thrRaw,thrRaw>>8]));
  feed(frame(0xEE,[0,0,0,0,(phaseRaw>>16)&255,(phaseRaw>>8)&255,phaseRaw&255,0,0,0,0,0]));
- feed(frame(0xD6,[0,0,0,0,0,0,0,0,0,0,38+Math.round(thr*10),0]));
- feed(frame(0xF4,[55+Math.round(thr*20),0,0,72]));
+ feed(frame(0xD6,[0,0,0,0,0,0,0,0,0,0,38+Math.round(thr*28),0]));
+ feed(frame(0xF4,[55+Math.round(thr*30),0,0,72]));
 }
 function demoWord(addr,fallback){
  const known={0x0B:0x1A40,0x14:0x1204,0x15:5000,0x16:8000,0x17:720,0x19:400,0x1A:0x0011,0x1F:600,0x26:400,0x27:800,0x28:2000,0x29:700,0x2A:3600,0x2B:24,0x2D:800,0x2F:18,0x30:8,0x31:12,0x32:0x4040,0x33:0x4040,0xBE:0x1101,0xDB:38,0xF4:55,0xF5:72<<8};
@@ -211,8 +323,9 @@ function demoParams(){
   feed(frame(block,data));
  });
 }
-$('btDemo').onclick=()=>{if(demo){clearInterval(demo);demo=null;$('status').textContent=connected?($('status').dataset.name||'Connected'):'Disconnected';$('status').className=connected?'badge ok':'badge';$('btDemo').textContent='Demo mode';if(!connected)maybeAutoStop('Demo stopped. Run saved.');return}
- demoUsed=true;demoParams();demoParams();demoTick();demo=setInterval(demoTick,100);if(!connected){$('status').textContent='DEMO';$('status').className='badge demo'}$('btDemo').textContent='Stop demo';maybeAutoStart()};
+$('btDemo').onclick=()=>{if(demo){clearInterval(demo);demo=null;demoFault=false;if($('btDemoFault')){$('btDemoFault').hidden=true;$('btDemoFault').textContent='Simulate fault'}$('status').textContent=connected?($('status').dataset.name||'Connected'):'Disconnected';$('status').className=connected?'badge ok':'badge';$('btDemo').textContent='Demo mode';if(!connected)maybeAutoStop('Demo stopped. Run saved.');return}
+ demoUsed=true;demoParams();demoParams();demoTick();demo=setInterval(demoTick,100);if($('btDemoFault'))$('btDemoFault').hidden=false;if(!connected){$('status').textContent='DEMO';$('status').className='badge demo'}$('btDemo').textContent='Stop demo';maybeAutoStart()};
+if($('btDemoFault'))$('btDemoFault').onclick=()=>{demoFault=!demoFault;$('btDemoFault').textContent=demoFault?'Clear demo fault':'Simulate fault'};
 
 const CB={0:'unknown CoreBluetooth error',1:'invalid parameters',2:'operation cancelled / no device selected (or invalid handle)',3:'device not connected',5:'operation cancelled',6:'connection timed out',7:'device disconnected',8:'UUID not allowed',10:'connection failed',11:'connection limit reached (dongle busy?)',13:'operation not supported',14:'pairing removed',15:'encryption timed out'};
 function bleErr(e){const raw={type:typeof e,name:e&&e.name,message:e&&e.message,code:e&&e.code,str:String(e)};try{raw.json=JSON.stringify(e)}catch(_){}
@@ -777,8 +890,20 @@ function peakCards(peaks){
   ['Max controller',peakText(p.maxCt,0,'°C')],
   ['Max motor',peakText(p.maxMt,0,'°C')],
   ['Max RPM',peakText(p.maxRpm,0,'rpm')],
-  ['Max speed',peakText(p.maxKmh,1,'km/h')]
+  ['Max speed',peakText(p.maxKmh,1,'km/h')],
+  ['Peak kW',peakText(p.peakKw,2,'kW')]
  ].map(x=>'<div class="c"><div class="l">'+x[0]+'</div><div class="v">'+x[1]+'</div></div>').join('');
+}
+function logPeakKw(log){
+ const samples=log&&log.samples||[];
+ let peak=null;
+ for(let i=0;i<samples.length;i++){
+  const kw=FDRide.sampleKw(samples[i]);
+  if(kw==null)continue;
+  const v=Math.abs(kw);
+  if(peak==null||v>peak)peak=v;
+ }
+ return peak;
 }
 async function renderLogList(){
  const store=await openLogStore();
@@ -810,15 +935,35 @@ async function showLog(id){
  $('logdetail').hidden=false;
  $('logtitle').textContent=log.name;
  $('logmeta').textContent=FDLog.formatWhen(log.started)+' · '+FDLog.formatDuration(log.durationS)+' · '+log.sampleCount+' samples · '+(log.model||'')+' · '+(log.powerName||log.power||'')+' · '+(log.source==='live'?'Live':'Demo')+' · '+log.version+(log.capped?' · downsampled':'');
- $('logpeaks').innerHTML=peakCards(log.peaks);
+ const peaks=Object.assign({},log.peaks||FDLog.emptyPeaks(),{peakKw:logPeakKw(log)});
+ $('logpeaks').innerHTML=peakCards(peaks);
+ chartEvents=FDRide.detectEvents(log.samples);
  paintChanButtons();
+ paintEventPills();
  drawChart();
  paintScrub();
 }
 function paintChanButtons(){
- const labels={a:'Battery A',pa:'Phase A',v:'Voltage',rpm:'RPM',kmh:'Speed',ct:'Ctrl °C',mt:'Motor °C'};
+ const labels={a:'Battery A',pa:'Phase A',v:'Voltage',rpm:'RPM',kmh:'Speed',ct:'Ctrl °C',mt:'Motor °C',kw:'kW'};
  $('logchans').innerHTML=Object.keys(labels).map(k=>'<button type="button" data-ch="'+k+'" class="'+(chartOn[k]?'on':'')+'">'+labels[k]+'</button>').join('');
  $('logchans').querySelectorAll('button').forEach(b=>b.onclick=()=>{chartOn[b.dataset.ch]=!chartOn[b.dataset.ch];paintChanButtons();drawChart()});
+}
+function paintEventPills(){
+ const host=$('logevents');if(!host)return;
+ host.innerHTML=chartEvents.map((ev,i)=>'<button type="button" data-ev="'+i+'">'+escapeHtml(ev.label)+'</button>').join('');
+ host.querySelectorAll('button').forEach(b=>b.onclick=()=>jumpEvent(chartEvents[+b.dataset.ev]));
+}
+function jumpEvent(ev){
+ if(!ev||!openLog)return;
+ chartScrub=ev.index;
+ drawChart();paintScrub();
+ if($('logevents'))$('logevents').querySelectorAll('button').forEach((b,i)=>b.classList.toggle('on',chartEvents[i]===ev|| (chartEvents[i]&&chartEvents[i].index===ev.index&&chartEvents[i].type===ev.type)));
+}
+function paintCallout(ev){
+ const box=$('logcallout');if(!box)return;
+ if(!ev){box.hidden=true;box.textContent='';return}
+ box.hidden=false;
+ box.textContent=FDRide.eventCallout(ev,e=>FDLog.formatDuration(e.e)+' · '+(e.t?new Date(e.t).toLocaleTimeString():''));
 }
 function drawChart(){
  const canvas=$('logchart');
@@ -832,9 +977,11 @@ function drawChart(){
  ctx.setTransform(dpr,0,0,dpr,0,0);
  ctx.clearRect(0,0,w,h);
  const samples=openLog.samples||[];
- if(!samples.length){ctx.fillStyle='#8a97a8';ctx.fillText('No samples in this run.',12,24);return}
+ if(!samples.length){ctx.fillStyle=theme==='light'?'#334155':'#8a97a8';ctx.fillText('No samples in this run.',12,24);return}
  const pad={l:8,r:8,t:10,b:18};
- const colors={a:'#3fd07a',pa:'#5ab0ff',v:'#e0b15a',rpm:'#d4b45a',kmh:'#c084fc',ct:'#ff7a7a',mt:'#fb7185'};
+ const colors={a:'#3fd07a',pa:'#5ab0ff',v:'#e0b15a',rpm:'#d4b45a',kmh:'#c084fc',ct:'#ff7a7a',mt:'#fb7185',kw:'#38bdf8'};
+ const ink=theme==='light'?'#0b1220':'#e8eef5';
+ const mute=theme==='light'?'#334155':'#8a97a8';
  const keys=Object.keys(chartOn).filter(k=>chartOn[k]);
  keys.forEach(key=>{
   let min=Infinity,max=-Infinity;
@@ -855,27 +1002,42 @@ function drawChart(){
   }
   ctx.stroke();
  });
+ chartHits=[];
+ const markColor={fault:'#ff5a5a',minV:'#e0b15a',peakA:'#3fd07a',peakPa:'#5ab0ff',peakKw:'#38bdf8'};
+ chartEvents.forEach(ev=>{
+  const x=pad.l+(samples.length===1?0:ev.index/(samples.length-1))*(w-pad.l-pad.r);
+  const y=pad.t+10;
+  ctx.beginPath();ctx.fillStyle=markColor[ev.type]||ink;ctx.arc(x,y,5,0,Math.PI*2);ctx.fill();
+  ctx.strokeStyle=ink;ctx.lineWidth=1;ctx.stroke();
+  chartHits.push({x:x,y:y,r:14,ev:ev});
+ });
  if(chartScrub!=null&&samples[chartScrub]){
   const x=pad.l+(samples.length===1?0:chartScrub/(samples.length-1))*(w-pad.l-pad.r);
-  ctx.strokeStyle='#e8eef5';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(x,pad.t);ctx.lineTo(x,h-pad.b);ctx.stroke();
+  ctx.strokeStyle=ink;ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(x,pad.t);ctx.lineTo(x,h-pad.b);ctx.stroke();
  }
- ctx.fillStyle='#8a97a8';ctx.font='12px system-ui,sans-serif';
+ ctx.fillStyle=mute;ctx.font='12px system-ui,sans-serif';
  ctx.fillText('0s',pad.l,h-4);
  const last=samples[samples.length-1];
  ctx.fillText(FDLog.formatDuration(last&&last.e||openLog.durationS),w-42,h-4);
 }
 function paintScrub(){
- if(!openLog||chartScrub==null||!openLog.samples[chartScrub]){$('logscrub').textContent='Drag the chart to inspect a sample.';return}
+ if(!openLog||chartScrub==null||!openLog.samples[chartScrub]){$('logscrub').textContent='Drag the chart to inspect a sample.';paintCallout(null);return}
  const s=openLog.samples[chartScrub];
  const n=(x,d,u)=>x==null||!Number.isFinite(x)?'—':x.toFixed(d)+u;
- $('logscrub').textContent=FDLog.formatDuration(s.e)+' · '+n(s.v,1,' V')+' · '+n(s.a,1,' A batt')+' · '+n(s.pa,1,' A phase')+' · '+n(s.kmh,1,' km/h')+' · '+n(s.rpm,0,' rpm')+' · '+n(s.ct,0,' °C ctrl')+' · '+n(s.mt,0,' °C motor')+(s.soc!=null?' · SOC '+s.soc+'%':'')+(s.thr!=null?' · thr '+s.thr:'');
+ const kw=FDRide.sampleKw(s);
+ $('logscrub').textContent=FDLog.formatDuration(s.e)+' · '+n(s.v,1,' V')+' · '+n(s.a,1,' A batt')+' · '+n(s.pa,1,' A phase')+' · '+(kw==null?'—':FDRide.formatKw(kw,2))+' · '+n(s.kmh,1,' km/h')+' · '+n(s.rpm,0,' rpm')+' · '+n(s.ct,0,' °C ctrl')+' · '+n(s.mt,0,' °C motor')+(s.soc!=null?' · SOC '+s.soc+'%':'')+(s.thr!=null?' · thr '+s.thr:'')+(s.faults?' · '+s.faults:'');
+ const hit=chartEvents.find(ev=>ev.index===chartScrub)||FDRide.nearestEvent(chartEvents,chartScrub,1);
+ paintCallout(hit||{label:'Sample',index:chartScrub,t:s.t,e:s.e,v:s.v,a:s.a,pa:s.pa,kw:kw,ct:s.ct,mt:s.mt,faults:s.faults||''});
 }
 function scrubFromEvent(ev){
  if(!openLog||!openLog.samples.length)return;
  const canvas=$('logchart');
  const rect=canvas.getBoundingClientRect();
- const x=('touches'in ev&&ev.touches[0]?ev.touches[0].clientX:ev.clientX)-rect.left;
- const ratio=Math.max(0,Math.min(1,x/Math.max(1,rect.width)));
+ const px=('touches'in ev&&ev.touches[0]?ev.touches[0].clientX:ev.clientX)-rect.left;
+ const py=('touches'in ev&&ev.touches[0]?ev.touches[0].clientY:ev.clientY)-rect.top;
+ const hit=chartHits.find(h=>Math.hypot(px-h.x,py-h.y)<=h.r);
+ if(hit){jumpEvent(hit.ev);return}
+ const ratio=Math.max(0,Math.min(1,px/Math.max(1,rect.width)));
  chartScrub=Math.round(ratio*(openLog.samples.length-1));
  drawChart();paintScrub();
 }
@@ -1021,8 +1183,47 @@ document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
  if(b.dataset.t==='map')renderMap();
  if(b.dataset.t==='log'){if(openLog)showLog(openLog.id);else showLogList()}
 });
-if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js?v=20').catch(()=>{});
+if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js?v=21').catch(()=>{});
 $('ver').textContent=APP_VER;
+function applyTheme(next){
+ theme=next==='light'?'light':'dark';
+ document.documentElement.dataset.theme=theme==='light'?'light':'';
+ localStorage.fd_theme=theme;
+ const meta=document.querySelector('meta[name=theme-color]');
+ if(meta)meta.content=theme==='light'?'#f4f7fb':'#0b0f14';
+ if($('btTheme')){$('btTheme').textContent=theme==='light'?'Dark':'Daylight';$('btTheme').setAttribute('aria-pressed',theme==='light'?'true':'false')}
+ if(openLog)drawChart();
+}
+function setDrive(on){
+ driveOn=!!on;
+ document.body.classList.toggle('drive',driveOn);
+ if($('drive'))$('drive').hidden=!driveOn;
+ if($('btDrive'))$('btDrive').textContent=driveOn?'Exit Drive':'Drive Mode';
+ queueRender();
+}
+applyTheme(theme);
+if($('btTheme'))$('btTheme').onclick=()=>applyTheme(theme==='light'?'dark':'light');
+if($('btDrive'))$('btDrive').onclick=()=>setDrive(true);
+if($('btDriveExit'))$('btDriveExit').onclick=()=>setDrive(false);
+if($('alerts')){
+ $('alerts').checked=alertsOn;
+ $('alerts').onchange=()=>{alertsOn=!!$('alerts').checked;localStorage.fd_alerts=alertsOn?'1':'0';if(alertsOn)fireAlert('arm','warn')};
+}
+if($('btPeakReset'))$('btPeakReset').onclick=()=>{sessPeaks=FDRide.emptySessionPeaks();paintSession({v:S.v,a:S.a,pa:S.pa,kw:FDRide.powerKw(S.v,S.a),ct:S.ct,mt:S.mt})};
+if($('btFaultClear'))$('btFaultClear').onclick=()=>{faultLog=[];lastFaultBits=0;paintFaultLog()};
+document.querySelectorAll('.step').forEach(box=>{
+ const input=$(box.dataset.step);if(!input)return;
+ const delta=parseFloat(box.dataset.delta)||1;
+ const bump=dir=>{
+  const cur=parseFloat(input.value);const next=(Number.isFinite(cur)?cur:0)+dir*delta;
+  const digits=String(delta).includes('.')?String(delta).split('.')[1].length:0;
+  input.value=digits?next.toFixed(digits):String(Math.round(next));
+  input.dispatchEvent(new Event('change'));
+ };
+ box.querySelectorAll('button').forEach(b=>b.onclick=()=>bump(+b.dataset.dir));
+ input.addEventListener('click',()=>{input.readOnly=false;input.focus()});
+ input.addEventListener('blur',()=>{input.readOnly=true});
+});
 $('bleflt').checked=localStorage.fd_bleflt==='1';
 $('bleflt').onchange=()=>localStorage.fd_bleflt=$('bleflt').checked?'1':'0';
 $('btTest').onclick=()=>{const out=$('testout');const logl=s=>{out.textContent+=s+'\n'};out.textContent='';
@@ -1038,6 +1239,10 @@ if(originalBackup)showOriginalUi('Original controller snapshot is saved in this 
 updateButtons();
 syncProfileSelect();
 if(location.hash.includes('demo'))$('btDemo').click();
+if(location.hash.includes('fault')&&$('btDemoFault')&&!$('btDemoFault').hidden)$('btDemoFault').click();
+if(location.hash.includes('light'))applyTheme('light');
+if(location.hash.includes('drive'))setDrive(true);
 if(location.hash.includes('prof')||location.hash.includes('map'))document.querySelector('nav button[data-t=map]').click();
+if(location.hash.includes('set'))document.querySelector('nav button[data-t=set]').click();
 if(location.hash.includes('log'))document.querySelector('nav button[data-t=log]').click();
 openLogStore().then(store=>pruneExpiredLogs(store).then(()=>renderLogList())).catch(()=>{});

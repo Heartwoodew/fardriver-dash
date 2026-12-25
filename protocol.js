@@ -1,4 +1,4 @@
-/* Fardriver frame builder and base-map planner (v20).
+/* Fardriver frame builder and base-map planner (v21).
    Address writes match trailtune: AA | 0xC0+len+4 | addr | addr | payload | CRC16 lo, hi.
    CRC-16/MODBUS poly 0xA001, init 0x7F3C, over every byte except the last two.
    The length byte for a 2-byte word is 0xC6. Never 0x46.
@@ -485,7 +485,7 @@
     }
     return Object.assign({
       app: 'Fardriver Dash',
-      version: 'v20',
+      version: 'v21',
       created: new Date().toISOString(),
       status: 'Full param-block backup. Unsaved RAM writes revert on power cycle.',
       coverage: Object.keys(blocks).length + '/' + PARAM_BLOCKS.length,

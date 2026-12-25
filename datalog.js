@@ -1,4 +1,4 @@
-/* Fardriver Dash datalog helpers (v20).
+/* Fardriver Dash datalog helpers (v21).
    Pure recording, peak, CSV, and storage-serialization logic.
    Sampling never writes to the controller.
 */
@@ -211,7 +211,7 @@
       model: m.model || '',
       power: m.power || 'trail',
       powerName: m.powerName || 'Trail',
-      version: m.version || 'v20',
+      version: m.version || 'v21',
       source: m.source === 'live' ? 'live' : 'demo',
       peaks: emptyPeaks(),
       samples: []
@@ -264,7 +264,7 @@
   function csvMetaLines(log) {
     const L = log || {};
     return [
-      '# Fardriver Dash ' + (L.version || 'v20') + ' datalog',
+      '# Fardriver Dash ' + (L.version || 'v21') + ' datalog',
       '# name: ' + (L.name || ''),
       '# started: ' + isoStamp(L.started),
       '# ended: ' + isoStamp(L.ended),
@@ -363,7 +363,7 @@
       model: String(L.model || ''),
       power: String(L.power || ''),
       powerName: String(L.powerName || ''),
-      version: String(L.version || 'v20'),
+      version: String(L.version || 'v21'),
       source: L.source === 'live' ? 'live' : 'demo',
       peaks: peaks,
       samples: samples
